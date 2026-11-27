@@ -59,11 +59,12 @@ time_col = 'Window'                               # time window: use numbers (1,
 count_cols = ['Respiratory', 'Ear', 'Gastro']     # one trajectory for each type (or a single column, e.g. total)
 # Order of the time windows, if windows contain labels (e.g., ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'])
 # Set None if windows contain numbers (e.g., 1,2,3..)
-time_order = ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y']                                 # e.g. ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'] for labels
+time_order = ['0-6m', '6-18m', '18m-3y', '3-6y', '6-10y', '10-13y']
+# With five windows (if 0-6 months has too few episodes):
+# time_order = ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y']; time_points = [1.0, 2.25, 4.5, 8.0, 11.5]                                # e.g. ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'] for labels
 # Mid-point of each age window in years, in the same order as the windows. The windows of the analysis
 # plan are not equally spaced, so the shape must be computed on the real ages, not on 1, 2, 3, ...
-time_points = [1.0, 2.25, 4.5, 8.0, 11.5]
-# time_points = [1.0, 2.25, 4.5, 8.0, 11.5]
+time_points = [0.25, 1.0, 2.25, 4.5, 8.0, 11.5]
 
 # Hold-out set (optional, section 4): file with the IDs of the training subjects (column id_col).
 # Leave None to use all subjects in sections 1-3.
