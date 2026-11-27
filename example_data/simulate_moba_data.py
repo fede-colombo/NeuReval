@@ -1,0 +1,128 @@
+"""
+Simulated data with the structure of MoBa and KUHR, to try 05_longitudinal_trajectories.py and to test
+whether the trajectory analysis finds groups that are really there.
+
+It writes two files in out_dir:
+- counts.csv: one row per child and observed age window, with the episodes per year of each type of
+  infection and the years observed in that window (rows of windows after emigration are missing)
+- subject_data.csv: one row per child, with family, sex, birth year, day care and the true trajectory
+  group (True_group: only to check the results, never to be used in the analysis)
+
+Run from the repository root:  python example_data/simulate_moba_data.py
+"""
+import os
+import numpy as np
+import pandas as pd
+
+# Folder for the simulated data. Script 05 reads its input from main_path/models: with this folder,
+# set main_path = 'simulated_moba' in script 05.
+out_dir = os.path.join('simulated_moba', 'models')
+seed = 2026          # same seed = same data every time
+n_families = 2500    # about 3,800 children: enough to see the results, fast on a laptop
+
+# Age windows of the analysis plan: label, start and end (in years)
+windows = [('0-6m', 0.0, 0.5), ('6-18m', 0.5, 1.5), ('18m-3y', 1.5, 3.0),
+           ('3-6y', 3.0, 6.0), ('6-10y', 6.0, 10.0), ('10-13y', 10.0, 13.0)]
+
+# True trajectory groups: relative rate of infections in each window (the shape of the trajectory)
+# - early: many infections in the first years, then few
+# - persistent: infections spread over the whole childhood
+# - late: few infections in the first years, more at school age
+# The three groups differ for their shape, not number of infections
+shapes = {'early':      [1.5, 2.0, 1.5, 0.6, 0.3, 0.2],
+          'persistent': [0.8, 1.0, 1.0, 1.0, 0.9, 0.8],
+          'late':       [0.4, 0.6, 0.8, 1.4, 1.6, 1.4]}
+group_probs = {'early': 0.45, 'persistent': 0.35, 'late': 0.20}
+
+# Average episodes per year of each type, for a child with relative rate 1 (indicative values, not KUHR estimates)
+base_rates = {'Respiratory': 0.8, 'Ear': 0.5, 'Gastro': 0.2}
+# Birth cohort: slightly more contacts in the older cohorts (a confounder to correct for)
+# This confounder is introduced to see if the pipeline corrects for birth year as dummy
+cohort_effect = {2006: 1.10, 2007: 1.05, 2008: 1.00, 2009: 0.95}
+
+rng = np.random.default_rng(seed)
+
+# 1. Families and children: 1, 2 or 3 children per family
+family_size = rng.choice([1, 2, 3], size=n_families, p=[0.6, 0.3, 0.1])
+family_index = np.repeat(np.arange(n_families), family_size)
+n_children = len(family_index)
+child_id = np.array([f'child-{i:05d}' for i in range(n_children)])
+family_id = np.array([f'fam-{f:05d}' for f in family_index])
+sex = rng.integers(0, 2, n_children)                   # 1 = boy
+birth_year = rng.integers(2006, 2010, n_children)      # 2006-2009 (the upper limit is excluded)
+daycare = rng.binomial(1, 0.7, n_children)
+
+# True group of each child; half of the siblings have the same group as the first child of the family
+group = rng.choice(list(group_probs), size=n_children, p=list(group_probs.values()))
+first_child = pd.Series(np.arange(n_children)).groupby(family_index).transform('first').to_numpy()
+same_as_sibling = rng.random(n_children) < 0.5
+group = np.where(same_as_sibling, group[first_child], group)
+
+# 2. Level: how many infections a child has overall. It is shared in part by siblings (family effect) and
+# varies much more than the shapes, as in real data.
+family_effect = rng.normal(0, 0.4, n_families)[family_index]
+child_effect = rng.normal(0, 0.5, n_children)
+level = np.exp(family_effect + child_effect)
+# we simulate 8% of children that didn't have infections. They should not be considered in the pipeline 
+# but used as a reference
+never = rng.random(n_children) < 0.08
+level[never] = 0.0
+
+# 3. Emigration or death: 4% of the children leave Norway before 13 years. The registry data have no
+# information on emigration: after leaving, a child simply has no contacts, so its windows look like
+# windows without infections (zeros). True_leave_age is saved only to check the results.
+leave_age = np.full(n_children, np.inf)
+leave = rng.random(n_children) < 0.04
+leave_age[leave] = rng.uniform(0, 13, leave.sum())
+
+# End of the registry data (administrative censoring), known for every child from the date of birth:
+# windows after it are missing, the window in which it falls is partially observed. Set data_end to the
+# end of the KUHR extract (here mid-2021: the 2009 cohort is observed until about 12 years).
+data_end = 2021.5
+birth_time = birth_year + rng.random(n_children)        # birth date as a decimal year
+follow_up_end = np.minimum(13.0, data_end - birth_time)
+
+# 4. Episodes in each observed window, as episodes per year
+# For each children and window, the expected rate is  level x shape x cohort x sex x daycare
+rows = []
+for i in range(n_children):
+    for w, (label, start, end) in enumerate(windows):
+        observed = min(end, follow_up_end[i]) - start
+        if observed <= 0:
+            continue       # window after the end of the registry data: no row (missing, not zero)
+        # Years actually spent in Norway in this window: after emigration there are no contacts,
+        # but the registry does not know it and counts the whole observed time
+        in_norway = max(0.0, min(end, follow_up_end[i], leave_age[i]) - start)
+        row = {'Subject_ID': child_id[i], 'Window': label, 'Observed_years': round(observed, 3)}
+        for infection, base in base_rates.items():
+            rate = base * level[i] * shapes[group[i]][w] * cohort_effect[birth_year[i]]
+            if sex[i] == 1:
+                rate *= 1.1                       # boys: slightly more infections
+            if daycare[i] == 1 and label in ('6-18m', '18m-3y'):
+                rate *= 1.5                       # day care: more infections in the first years
+            episodes = rng.poisson(rate * in_norway)     # infections only while in Norway
+            row[infection] = episodes / observed         # but divided by the whole observed time
+        rows.append(row)
+counts = pd.DataFrame(rows)
+
+# 5. Files
+subject_data = pd.DataFrame({'Subject_ID': child_id, 'Family_ID': family_id, 'Sex': sex,
+                             'Birth_year': birth_year, 'Daycare': daycare, 'True_group': group,
+                             'True_leave_age': np.where(leave, leave_age, np.nan)})
+os.makedirs(out_dir, exist_ok=True)
+counts.to_csv(os.path.join(out_dir, 'counts.csv'), index=False)
+subject_data.to_csv(os.path.join(out_dir, 'subject_data.csv'), index=False)
+
+# Summary: what the analysis will have to deal with
+windows_per_child = counts.groupby('Subject_ID').size()
+all_zero = counts.groupby('Subject_ID')[list(base_rates)].sum().sum(axis=1) == 0
+print(f"{n_children} children in {n_families} families; {len(counts)} rows (child x window)")
+print(f"Children with no episodes in any window: {all_zero.mean():.1%}")
+print(f"Children with fewer than 4 observed windows: {(windows_per_child < 4).mean():.1%}")
+# True_leave_age and True_group are only used in simulated data to check if the pipeline works
+# (in MoBa we don't have information about emigration)
+print(f"Children who left Norway (unknown to the registry): {leave.mean():.1%}")
+print(f"Children with the last window only partially observed: {(follow_up_end < 13).mean():.1%}")
+print("True groups:", pd.Series(group).value_counts().to_dict())
+print(f"Files written to {out_dir}")
+
