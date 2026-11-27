@@ -96,9 +96,18 @@ shape.columns = shape.columns.droplevel(0)
 
 # Subjects with enough observed windows for every type
 complete = shape.notna().all(axis=1) & level.notna().all(axis=1)
-subjects = shape.index[complete]
-print(f"Subjects: {len(shape)}; with enough observed windows: {len(subjects)}")
 
+# Children with no episodes in any window (level 0 for every type): outside the clustering, as reference group
+# (analysis plan). They all have the same trajectory (zero everywhere): in the clustering they would form a
+# trivial cluster, perfectly stable but uninformative, that hides the differences in shape between the others.
+no_episodes = complete & (level == 0).all(axis=1)
+reference = shape.index[no_episodes]
+pd.Series(reference, name=id_col).to_csv('Reference_group_no_episodes.csv', index=False)
+
+subjects = shape.index[complete & ~no_episodes]
+print(f"Subjects: {len(shape)}; with enough observed windows: {complete.sum()}; "
+      f"without episodes (reference group): {len(reference)}; clustered: {len(subjects)}")
+ 
 # Training and hold-out subjects
 if training_ids_file is not None:
     training_ids = load_table(os.path.join(data_path, training_ids_file))[id_col].drop_duplicates()
