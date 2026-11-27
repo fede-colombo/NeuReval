@@ -14,13 +14,14 @@
 #   3. Description of the clusters, and check that they do not reflect only the level
 #   4. Validation in new subjects (hold-out set, optional)
 # To choose the clustering and classifier parameters, run the grid search of 01_grid_search.py on the
-# same features (section 1 below). The data have one row per subject: no groups.
+# same features (section 1 below). The data have one row per subject; groups = family ID keeps siblings in the same fold.
 
 # Make the required imports
 import os
 import numpy as np
 import pandas as pd
 from sklearn.mixture import GaussianMixture
+from sklearn.discriminant_analysis import QuadraticDiscriminantAnalysis
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import adjusted_rand_score
 from neureval.best_nclust_cv_confounds import FindBestClustCVConfounds
@@ -85,7 +86,7 @@ min_observed = 4 # At least 4 of the 6 windows observed
 levels, shapes = {}, {}
 for col in count_cols:
     wide = np.log1p(to_wide(counts_data[id_col], counts_data[time_col], counts_data[col], time_order=time_order))
-    feat = level_shape_features(wide, degree=degree, time_points=time_points)
+    feat = level_shape_features(wide, degree=degree, time_points=time_points, min_observed=min_observed)
     levels[col] = feat['level']
     shapes[col] = feat.drop(columns='level').add_prefix(f'{col}_')
 level = pd.DataFrame(levels)
@@ -112,17 +113,40 @@ print(f"Training subjects: {len(subjects_tr)}; hold-out subjects: {(~training).s
 # Covariates for the confound correction: subject-level variables (e.g. sex).
 X_tr = shape.loc[subjects_tr].reset_index(drop=True)
 modalities = {col: X_tr.filter(like=f'{col}_') for col in count_cols}
-cov_tr = subject_data.loc[subjects_tr, ['Sex']].astype(float).reset_index(drop=True)
+# Confounders of the analysis plan: sex, birth year as dummy variables (the same columns for every set of
+# subjects, as the categories are taken from the whole sample) and day care, if available
+birth_years = sorted(subject_data[birth_year_col].dropna().unique())
+
+def make_covariates(ids):
+    """Confounders of the given subjects, one row per subject (in the order of ids)."""
+    cov = subject_data.loc[ids, [sex_col]].astype(float)
+    year = pd.Categorical(subject_data.loc[ids, birth_year_col], categories=birth_years)
+    dummies = pd.get_dummies(year, prefix='Year', drop_first=True, dtype=float)
+    dummies.index = cov.index
+    cov = pd.concat([cov, dummies], axis=1)
+    if daycare_col is not None:
+        cov[daycare_col] = subject_data.loc[ids, daycare_col].astype(float)
+    return cov.reset_index(drop=True)
+
+cov_tr = make_covariates(subjects_tr)
 covariates = {col: cov_tr for col in count_cols}
 
 
 ### 2. CLUSTERING OF THE SHAPES WITH NEUREVAL
 
-c = GaussianMixture(covariance_type='full', n_init=10, random_state=42)
-s = LogisticRegression(max_iter=1000)
+# Gaussian mixture with QDA as classifier, as both have quadratic boundaries (one covariance matrix per
+# cluster). reg_covar and reg_param stabilize the covariance matrices when many children have the same
+# values (e.g. no episodes in several windows): start values, to be chosen with the grid search (script 01).
+# Alternative of the plan: KMeans(n_init=10) with LogisticRegression(max_iter=1000).
+c = GaussianMixture(covariance_type='full', n_init=10, reg_covar=1e-4, random_state=42)
+s = QuadraticDiscriminantAnalysis(reg_param=0.01)
 findbestclust = FindBestClustCVConfounds(c, s, preprocessing=None, nfold=2, nrand=10, n_jobs=1,
-                                         nclust_range=list(range(2, 7)))
-metrics, bestncl, tr_lab = findbestclust.best_nclust_confounds(X_tr, modalities, covariates, iter_cv=10)
+                                         nclust_range=list(range(2, 9)))
+# groups = family: siblings are always in the same fold, so that the validation folds contain only families
+# not seen in training (with siblings split between folds the stability would be too optimistic)
+groups_tr = subject_data.loc[subjects_tr, family_col].to_numpy()
+metrics, bestncl, tr_lab = findbestclust.best_nclust_confounds(X_tr, modalities, covariates, iter_cv=10,
+                                                               groups=groups_tr)
 print(f"Best number of trajectory clusters: {bestncl}")
 stab_mean, (_, stab_ci) = metrics['val'][bestncl]
 print(f"Validation set normalized stability: {stab_mean:.3f} +/- {stab_ci:.3f} (mean +/- half-width of the 95% CI)")
@@ -169,11 +193,13 @@ if training_ids_file is None:
 subjects_ho = subjects[~training]
 X_all = shape.loc[list(subjects_tr) + list(subjects_ho)].reset_index(drop=True)
 mod_all = {col: X_all.filter(like=f'{col}_') for col in count_cols}
-cov_all = subject_data.loc[list(subjects_tr) + list(subjects_ho), ['Sex']].astype(float).reset_index(drop=True)
+ids_all = list(subjects_tr) + list(subjects_ho)
+cov_all = make_covariates(ids_all)
+groups_all = subject_data.loc[ids_all, family_col].to_numpy()
 tr_idx = np.r_[np.ones(len(subjects_tr), dtype=bool), np.zeros(len(subjects_ho), dtype=bool)]
 # tr_lab: the classifier learns the clusters of section 2, so that the hold-out subjects get the same numbers
 out = findbestclust.evaluate_confounds(X_all, mod_all, {col: cov_all for col in count_cols}, tr_idx, ~tr_idx,
-                                       nclust=bestncl, tr_lab=tr_lab)
+                                       nclust=bestncl, tr_lab=tr_lab, groups=groups_all)
 print(f"Hold-out normalized stability: {out.test_stability:.3f} "
       f"(0 = perfect replication, close to 1 = no better than chance)")
 val_metrics, val_cm = agreement_metrics(out.test_cllab, out.test_classlab)
