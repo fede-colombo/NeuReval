@@ -44,18 +44,24 @@ os.chdir(out_dir)
 # Counts file in long format, as for script 04: one row per subject and time window (rows of windows
 # without follow-up removed, not set to zero). Example:  Subject_ID | Window | Respiratory | Ear | Gastro
 counts_file = 'counts.csv'
-# Subject-level variables: one row per subject, e.g. Subject_ID | Sex | PRS | SES
+# Subject-level variables: one row per subject, e.g. Subject_ID | Family_ID | Sex | Birth_year | Daycare
 subject_file = 'subject_data.csv'
 counts_data = load_table(os.path.join(data_path, counts_file))
 subject_data = load_table(os.path.join(data_path, subject_file)).set_index('Subject_ID')
 
 id_col = 'Subject_ID'
+family_col = 'Family_ID'                          # family of each child: siblings are kept in the same cross-validation fold
+sex_col = 'Sex'                                   # confounder
+birth_year_col = 'Birth_year'                     # confounder
+daycare_col = None                                # if available
 time_col = 'Window'                               # time window: use numbers (1, 2, 3, ...)
 count_cols = ['Respiratory', 'Ear', 'Gastro']     # one trajectory for each type (or a single column, e.g. total)
-time_order = None                                 # e.g. ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'] for labels
-# Time of each window (e.g. mid-point of each age window in years), if the windows are not equally spaced.
-# With None the windows are treated as equally spaced.
-time_points = None
+# Order of the time windows, if windows contain labels (e.g., ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'])
+# Set None if windows contain numbers (e.g., 1,2,3..)
+time_order = ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y']                                 # e.g. ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'] for labels
+# Mid-point of each age window in years, in the same order as the windows. The windows of the analysis
+# plan are not equally spaced, so the shape must be computed on the real ages, not on 1, 2, 3, ...
+time_points = [1.0, 2.25, 4.5, 8.0, 11.5]
 # time_points = [1.0, 2.25, 4.5, 8.0, 11.5]
 
 # Hold-out set (optional, section 4): file with the IDs of the training subjects (column id_col).
@@ -75,6 +81,7 @@ training_ids_file = None
 # only increases and decreases are expected (a quadratic term without real signal adds noise).
 # min_observed: subjects with fewer observed windows are excluded (default: degree + 2).
 degree = 2
+min_observed = 4 # At least 4 of the 6 windows observed
 levels, shapes = {}, {}
 for col in count_cols:
     wide = np.log1p(to_wide(counts_data[id_col], counts_data[time_col], counts_data[col], time_order=time_order))
