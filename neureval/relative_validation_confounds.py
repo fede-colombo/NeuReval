@@ -66,6 +66,20 @@ class RelativeValidationConfounds:
         :return: corrected training & test feature data
         
         """
+        # Modalities with covariates None: no confound correction, the data are used as they are
+        # (e.g. counts for CountTrajectoryMixture, where confounders that multiply the level cancel out)
+        raw = [mod for mod in modalities if covariates[mod] is None]
+        if raw:
+            to_correct = {mod: modalities[mod] for mod in modalities if mod not in raw}
+            train_cor, test_cor = ({}, {}) if not to_correct else self.GLMcorrection_confounds(
+                to_correct, {mod: covariates[mod] for mod in to_correct}, tr_idx, val_idx)
+            for mod in raw:
+                X = np.array(modalities[mod], dtype=float)
+                X = X.reshape(-1, 1) if X.ndim == 1 else X
+                train_cor[mod], test_cor[mod] = X[tr_idx], X[val_idx]
+            return ({mod: train_cor[mod] for mod in modalities},
+                    {mod: test_cor[mod] for mod in modalities})
+
         X_train_dic = {mod:None for mod in modalities}
         X_test_dic = {mod:None for mod in modalities}
         cov_train_dic = {mod:None for mod in modalities}

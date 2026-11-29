@@ -589,7 +589,7 @@ def _n_subjects(modalities, covariates):
     number of rows.
     """
     sizes = {f'modalities[{k!r}]': len(v) for k, v in modalities.items()}
-    sizes.update({f'covariates[{k!r}]': len(v) for k, v in covariates.items()})
+    sizes.update({f'covariates[{k!r}]': len(v) for k, v in covariates.items() if v is not None})
     if len(set(sizes.values())) != 1:
         raise ValueError(f"Modalities and covariates must have the same number of subjects (rows), "
                          f"found: {sizes}")

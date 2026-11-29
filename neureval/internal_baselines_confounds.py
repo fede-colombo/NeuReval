@@ -1,4 +1,3 @@
-
 """
 @author: Federica Colombo
          Psychiatry and Clinical Psychobiology Unit, Division of Neuroscience,
@@ -30,7 +29,7 @@ def _prepare_data(modalities, covariates, preprocessing=None, site=None, harmoni
     :return: prepared data, (n_samples, n_features).
     :rtype: ndarray
     """
-    n_subjects = {len(v) for v in modalities.values()} | {len(v) for v in covariates.values()}
+    n_subjects = {len(v) for v in modalities.values()} | {len(v) for v in covariates.values() if v is not None}
     if len(n_subjects) != 1:
         raise ValueError("Modalities and covariates must have the same number of subjects (rows).")
     n = n_subjects.pop()
@@ -40,7 +39,7 @@ def _prepare_data(modalities, covariates, preprocessing=None, site=None, harmoni
     if harmonizer is not None:
         modalities = harmonize_modalities(harmonizer, modalities, site, harmonize_covariates, all_idx, all_idx)
     for mod in modalities:
-        if not np.all(np.isfinite(np.asarray(covariates[mod], dtype=float))):
+        if covariates[mod] is not None and not np.all(np.isfinite(np.asarray(covariates[mod], dtype=float))):
             raise ValueError(f"Covariates of modality {mod!r} contain missing or infinite values.")
     # Same confound correction as in NeuReval, estimated on all subjects
     corrected, _ = RelativeValidationConfounds(None, None).GLMcorrection_confounds(
