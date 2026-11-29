@@ -14,6 +14,7 @@ A stability-based relative clustering validation method to determine the best nu
     7. [Site harmonization with ComBat](#Harmonization)
     8. [Several rows per subject (longitudinal data)](#Groups)
     9. [Longitudinal states and transitions](#States)
+    10. [Trajectories of counts](#Count_trajectories)
 4. [Example](#Example)
 5. [Notes](#Notes)
 6. [References](#References)
@@ -83,6 +84,8 @@ Example of database structure for covariates:
 
 The features of each modality (e.g., grey matter, FA) and the covariates to regress out for each modality are then selected as dictionaries of columns (see the scripts in **NeuReval/scripts**), e.g. ```modalities = {'GM': data.iloc[:, 2:124], 'FA': data.iloc[:, 124:]}``` and ```covariates = {'GM': cov[['Age', 'Sex', 'TIV']], 'FA': cov[['Age', 'Sex']]}```.
 
+**Modalities without confound correction.** Give ```None``` as the covariates of a modality to use its features as they are, e.g. ```covariates = {'GM': cov[['Age', 'Sex', 'TIV']], 'Counts': None}```: the other modalities are corrected as usual. This is needed for methods that must receive the original values (e.g. the counts of [Trajectories of counts](#Count_trajectories), which cannot be negative), or when there are no confounders. These features are neither corrected nor standardized (the other modalities are standardized as part of the confound correction): any scaling must be done by the methods themselves or with ```preprocessing```.
+
 **Multi-site data.** To harmonize data from different sites or scanners with ComBat (see [Site harmonization with ComBat](#Harmonization)), add a column with the site of each subject to the covariates file (any labels, e.g. site names). The site is used for harmonization, not for the confound correction: **exclude it from the covariates dictionary** (e.g., ```cov[['Age', 'Sex', 'TIV']]``` rather than ```cov.iloc[:, 2:]```), and pass it separately as ```site```. The covariates whose effects ComBat must preserve (e.g., age and sex) are selected in the same way (```harmonize_covariates```).
 
 Example of covariates structure for multi-site data:
@@ -151,16 +154,16 @@ Templates for features and covariates files are provided in the folder **NeuReva
 ### ii. Grid-search cross-validation for parameters' tuning <a name="Grid-search"></a>
 First, parameters for fixed classifier/clustering/preprocessing algorithms can be optimized through a grid-search cross-validation. This can be done with the ```ParamSelectionConfounds``` class:
 ```python
-ParamSelectionConfounds(params, cv, s, c, preprocessing, nrand=10, n_jobs=-1, iter_cv=1, strat=None, clust_range=None)
+ParamSelectionConfounds(params, cv, c, s, preprocessing, nrand, n_jobs=1, iter_cv=1, strat=None, clust_range=None, harmonization=None)
 ```
 Parameters to be specified:
 - **params**: dictionary of dictionaries of the form {‘s’: {classifier parameter grid}, ‘c’: {clustering parameter grid}} including the lists of classifiers and clustering methods to fit to the data. In case you want to optimize also preprocessing parameters (e.g., PCA or UMAP components), specify {'preprocessing':{preprocessing parameter grid}} within the dictionary.
 - **cv**: cross-validation folds
-- **s**: classifier object
 - **c**: clustering object
-- **preprocessing**: data reduction algorithm object
-- **nrand**: number of random labelling iterations, default 10
-- **n_jobs**: number of jobs to run in parallel, default (number of cpus - 1)
+- **s**: classifier object
+- **preprocessing**: data reduction algorithm object, or None
+- **nrand**: number of random labelling iterations (e.g. 10)
+- **n_jobs**: number of jobs to run in parallel, default 1 (-1 = all the processors)
 - **iter_cv**: number of repeated cross-validation, default 1
 - **clust_range**: list with number of clusters, default None
 - **strat**: stratification vector for cross-validation splits, default ```None```
@@ -172,16 +175,17 @@ It returns the optimal number of clusters (i.e., minimum normalized stability), 
 After the selection of the best clustering/classifier/preprocessing parameters through grid-search cross-vallidation, we can initalize the ```FindBestClustCVConfounds``` class to assess the normalized stability associated to the best clustering solution and the corresponding clusters' labels
 
 ```python
-FindBestClustCVConfounds(s, c, preprocessing=None, nrand=10, nfold=2, n_jobs=-1, nclust_range=None)
+FindBestClustCVConfounds(c, s, preprocessing, nrand, nfold=2, n_jobs=1, nclust_range=None, harmonization=None)
 ```
 Parameters to be specified:
-- **s**: classifier object (with opitmized parameters)
 - **c**: clustering object (with optimized parameters)
-- **preprocessing**: data reduction algorithm object (with optimized parameters), default None
-- **nrand**: number of random labelling iterations, default 10
+- **s**: classifier object (with opitmized parameters)
+- **preprocessing**: data reduction algorithm object (with optimized parameters), or None
+- **nrand**: number of random labelling iterations (e.g. 10)
 - **nfold**: number of cross-validation folds, default 2
-- **n_jobs**: number of jobs to run in parallel, default (number of cpus - 1)
-- **clust_range**: list with number of clusters, default None
+- **n_jobs**: number of jobs to run in parallel, default 1 (-1 = all the processors)
+- **nclust_range**: list with number of clusters, default None
+- **harmonization**: site harmonization method, default None (see [Site harmonization with ComBat](#Harmonization))
 
 Once the class has been initialized, the ```best_nclust_confounds(data, modalities, covariates, iter_cv=1, strat_vect=None)``` method can be used to obtain the normalized stability, the number of clusters associated to the optimal clustering solution, and clusters' labels. It returns:
 - **metrics**: normalized stability
@@ -365,9 +369,9 @@ With longitudinal data in long format, *NeuReval* can define **states** (cluster
 | Labels per subject | one, for the whole follow-up | one for each time point, can change over time |
 | Time | within the cluster (shape of the trajectory) | between clusters (transitions between states) |
 | Question | which courses over time exist? | which profiles exist, and how do subjects move between them? |
-| *NeuReval* | usual analysis, without groups, on the shape of the trajectories (```level_shape_features```) | ```groups``` and the functions below |
+| *NeuReval* | usual analysis, without groups: for counts, ```CountTrajectoryMixture``` (see [Trajectories of counts](#Count_trajectories)); otherwise the shape of the trajectories (```level_shape_features```) | ```groups``` and the functions below |
 
-With trajectories, each subject belongs to one cluster ("children in the persistent-high trajectory"). With states, a subject is in a state at a given time ("children in the respiratory state at 3-6 years"): always report the time point, and report the prevalence of the states as a proportion of the rows of each time point. When clustering trajectories, the clusters may reflect only the overall level (e.g. low, medium, high at all time points), as the time points are usually positively correlated: cluster the shape of the trajectories, separated from their level with ```level_shape_features```, and check whether the cluster profiles are parallel. Sequences of states can also be clustered afterwards, to group subjects with similar courses.
+With trajectories, each subject belongs to one cluster ("children in the persistent-high trajectory"). With states, a subject is in a state at a given time ("children in the respiratory state at 3-6 years"): always report the time point, and report the prevalence of the states as a proportion of the rows of each time point. When clustering trajectories, the clusters may reflect only the overall level (e.g. low, medium, high at all time points), as the time points are usually positively correlated: for counts, use the count mixture of [Trajectories of counts](#Count_trajectories), which removes the level exactly; for other data, cluster the shape of the trajectories, separated from their level with ```level_shape_features```, and check whether the cluster profiles are parallel. Sequences of states can also be clustered afterwards, to group subjects with similar courses.
 
 | Function | What it does |
 | -------- | ------------ |
@@ -403,10 +407,57 @@ Notes:
 - The **stability** is computed on the rows that are clustered; the reference state is defined by a rule.
 - **Regression of the transitions** (e.g. multinomial logistic regression with statsmodels, not installed with *NeuReval*): each subject contributes several transitions, so use standard errors clustered by subject.
 - **Hold-out validation**: pass the training labels (```tr_lab```) to ```evaluate_confounds```, so that the hold-out subjects get the same state numbers as the training subjects.
-- **Trajectories**: transform counts first (e.g. ```np.log1p```). Use ```degree=1``` if only increases and decreases are expected: a quadratic term without real signal adds noise. Give ```time_points``` if the time windows are not equally spaced. Check that the clusters are not explained by the level (e.g. agreement with groups of overall level).
+- **Trajectories** with ```level_shape_features```: transform counts first (e.g. ```np.log1p```). With counts, the log transformation leaves part of the level in the shape (subjects with more events get flatter shapes on the log scale): the count mixture of [Trajectories of counts](#Count_trajectories) avoids this. Use ```degree=1``` if only increases and decreases are expected: a quadratic term without real signal adds noise. Give ```time_points``` if the time windows are not equally spaced. Check that the clusters are not explained by the level (e.g. agreement with groups of overall level).
 - **Clusters of sequences**: with ```encoding='onehot'``` subjects are similar if they are in the same states at the same times; with ```encoding='duration'``` only the time spent in each state matters. Subjects with more missing windows than ```max_missing``` are excluded; the missing windows of the others are filled from the nearest observed windows of the same subject. The clusters may reflect mainly the time spent in the most frequent state (e.g. no events): check the profiles.
 
 Script **04_longitudinal_states** shows the whole analysis, from the counts file to the regression of the transitions, the validation in new subjects and the clusters of sequences.
+
+### x. Trajectories of counts <a name="Count_trajectories"></a>
+For counts of events in time windows (e.g. infection episodes in age windows), the module ```neureval.count_mixture``` provides a **group-based trajectory model** (Nagin, 1999) in which each subject has its own level, as clustering method and classifier for *NeuReval*. It plays the role of a growth mixture model with a random intercept: the clusters describe **when** the events happen, not **how many** there are.
+
+**Model.** The number of events of subject *i* in window *w* is Poisson with mean *level<sub>i</sub>* × *shape<sub>gw</sub>* × *time<sub>iw</sub>*, where *g* is the cluster of the subject, *level<sub>i</sub>* its overall rate, *shape<sub>g</sub>* the trajectory of the cluster and *time<sub>iw</sub>* the time observed in the window. Given the total number of events of the subject, the events are distributed across its observed windows with probabilities proportional to *shape<sub>gw</sub>* × *time<sub>iw</sub>*: the level cancels exactly, without being estimated. The model is fitted by maximum likelihood (EM algorithm, several random starts). As a consequence:
+- the clusters are not driven by the level: subjects with many and few events but the same timing are in the same cluster. With the shape of ```log1p``` counts (```level_shape_features```), part of the level remains in the shape;
+- confounders that multiply the level (e.g. sex, birth cohort, a general tendency to see the doctor) cancel too: **no confound correction is needed** (covariates ```None```, see [Input structure](#Input)). Confounders that change the timing (e.g. starting day care at a given age) do not cancel: describe the clusters by these confounders, or run the analysis within their groups;
+- windows of different length and partial follow-up are handled by the observed time; a window without follow-up has observed time 0 and is ignored.
+
+**Input.** One row per subject: the number of events in each window, followed by the time observed in each window, in the same order (an even number of columns). Windows without follow-up: 0 events and 0 time (do not drop the columns).
+
+| 0-6m_events | 6-18m_events | 18m-3y_events | 0-6m_time | 6-18m_time | 18m-3y_time |
+| ----------- | ------------ | ------------- | --------- | ---------- | ----------- |
+| 1           | 4            | 2             | 0.5       | 1.0        | 1.5         |
+| 0           | 2            | 3             | 0.0       | 1.0        | 1.5         |
+
+Subjects without any event carry no information on the timing (they would be assigned to the clusters only by their size): keep them out of the clustering, e.g. as a reference group, and report them.
+
+```python
+from neureval.count_mixture import CountTrajectoryMixture, CountTrajectoryClassifier
+
+c = CountTrajectoryMixture(n_init=10, random_state=42)
+s = CountTrajectoryClassifier()
+findbestclust = FindBestClustCVConfounds(c, s, preprocessing=None, nrand=10, nfold=2,
+                                         nclust_range=list(range(2, 9)))
+metrics, bestncl, tr_lab = findbestclust.best_nclust_confounds(X, {'traj': X}, {'traj': None},
+                                                               iter_cv=10, groups=family_id)
+shapes = CountTrajectoryClassifier().fit(X, tr_lab).model_.shapes_    # trajectory of each cluster
+```
+
+- **CountTrajectoryMixture**(n_components=2, n_init=10, max_iter=500, tol=1e-6, random_state=None): the clustering method. After ```fit```: ```labels_```, ```shapes_``` (one row per cluster: relative rate in each window, mean 1 over the windows; 2 = twice the subject's own average rate), ```weights_``` (size of the clusters), ```predict_proba``` and ```bic```
+- **CountTrajectoryClassifier**(max_iter=200, tol=1e-8): the same model with known clusters, used by *NeuReval* to predict the clusters of the validation fold. It is a multinomial naive Bayes classifier with the observed time as offset (identical to scikit-learn's ```MultinomialNB``` when all subjects have the same observed time)
+- **ConditionalPoissonMixture**: the model itself, with events and observed time as two separate tables (```fit(counts, exposure)```)
+
+The BIC (```select_best_bic_aic(..., score='bic')```) is available for comparison. In mixture models it tends to add clusters that are not in the population when the assumptions do not hold exactly (Bauer & Curran, 2003): it can be reported next to the stability, not instead of it.
+
+**Choosing the number of clusters.** The normalized stability (Lange et al., 2004) favours the solution that replicates best, which is often the one with few clusters: two clusters that are close to each other can be merged into one very stable cluster. Stability alone therefore cannot tell whether the best number of clusters is too small. Two checks help:
+1. **Stability profile**: report the normalized stability of every number of clusters, not only the best one. Every solution well below 1 replicates.
+2. **Structure inside the clusters**: for each cluster of the best solution, run *NeuReval* on its subjects only, with ```nclust_range=[2]``` and the same groups. A split with a stability well below 1 is a replicable distinction inside that cluster, and the solution with one more cluster can be reported as a finer level of a hierarchical structure. A value above 1 means no structure (the split is worse than chance). The split is tested on the subjects that defined the clusters: repeat it in a hold-out set.
+
+**Example** (simulated data with three true trajectories: early, persistent, late; script **05_longitudinal_trajectories** with ```save_next_solution = True```). The profile is 0.05 for 2 clusters, 0.10 for 3 and 0.27 or more for 4 to 8: two clusters are best, but three replicate too. Inside the clusters of the best solution, the "early" cluster has no further structure (2.33), while the second cluster has a stable split (0.15): it contains the persistent and the late trajectories, which the solution with three clusters separates. The agreement between the clusters and groups of overall level is 0: the clusters are not explained by the number of infections. The assignment of single subjects between persistent and late remains uncertain (adjusted Rand index with the true groups 0.63), mainly for subjects with few events: their timing cannot be estimated precisely by any method. For analyses of the clusters (e.g. associations with outcomes), consider the cluster probabilities (```predict_proba```) and report whether the conclusions are the same with both solutions.
+
+Notes:
+- The clusters are defined by the **total** of the counts given (e.g. all infections together). To study one type of event, give its counts.
+- Subjects followed for few windows have uncertain shapes: set a minimum number of observed windows (as in script 05) and report how many subjects are excluded.
+- The model assumes that, within a cluster, the events of a subject are independent given its level (no extra clustering of events within a window, e.g. repeated visits for the same episode): define the events so that this is reasonable (e.g. episodes rather than contacts).
+- **Hold-out validation** works as for the other methods (```evaluate_confounds``` with covariates ```None```). Exporting the fitted model (```neureval.export```) is not yet supported for this method.
 
 
 ## 4. Example <a name="Example"></a>
@@ -416,13 +467,15 @@ An example of how to perform *NeuReval* can be found in the folder **NeuReval/sc
 - **02_run_findbestclustcv**: code to perform *NeuReval* with the optimized clustering/classifier/preprocessing algorithms. This script also provides codes to compute different kind of internal measures and external validation in an hold-out dataset, also when only the fitted model can be shared with the external centre (section 4)
 - **03_visualization**: code to create a plot for clusters' representation
 - **04_longitudinal_states**: states and transitions in longitudinal count data in long format (see [Longitudinal states and transitions](#States))
-- **05_longitudinal_trajectories**: clusters of the shape of longitudinal trajectories (see [Longitudinal states and transitions](#States))
+- **05_longitudinal_trajectories**: clusters of longitudinal trajectories of counts, with the count mixture or the shape of the trajectories, the stability profile, the structure inside the clusters and the solution with one more cluster (see [Trajectories of counts](#Count_trajectories))
 
 ## 5. Notes <a name="Notes"></a>
 *NeuReval* was originally developed in Python 3.8.10 on Ubuntu 20.04; the current version requires Python 3.10 or later. In case of any issues in running *NeuReval* on other operating systems (i.e., Windows), you can send an email at the following address: fcolombo.italia@gmail.com
 
 ## 6. References <a name="References"></a>
 Aitchison, J. (1986). _The Statistical Analysis of Compositional Data_. Chapman and Hall.
+
+Bauer, D. J., & Curran, P. J. (2003). Distributional assumptions of growth mixture models: Implications for overextraction of latent trajectory classes. _Psychological Methods_, 8(3), 338-363.
 
 Beer, J. C., Tustison, N. J., Cook, P. A., Davatzikos, C., Sheline, Y. I., Shinohara, R. T., & Linn, K. A. (2020). Longitudinal ComBat: A method for harmonizing longitudinal multi-scanner imaging data. _NeuroImage_, 220, 117129.
 
@@ -431,5 +484,9 @@ Egozcue, J. J., Pawlowsky-Glahn, V., Mateu-Figueras, G., & Barceló-Vidal, C. (2
 Fortin, J. P., Cullen, N., Sheline, Y. I., Taylor, W. D., Aselcioglu, I., Cook, P. A., ... & Shinohara, R. T. (2018). Harmonization of cortical thickness measurements across scanners and sites. _NeuroImage_, 167, 104-120.
 
 Johnson, W. E., Li, C., & Rabinovic, A. (2007). Adjusting batch effects in microarray expression data using empirical Bayes methods. _Biostatistics_, 8(1), 118-127.
+
+Lange, T., Roth, V., Braun, M. L., & Buhmann, J. M. (2004). Stability-based validation of clustering solutions. _Neural Computation_, 16(6), 1299-1323.
+
+Nagin, D. S. (1999). Analyzing developmental trajectories: A semiparametric, group-based approach. _Psychological Methods_, 4(2), 139-157.
 
 Landi, I., Mandelli, V., & Lombardo, M. V. (2021). reval: A Python package to determine best clustering solutions with stability-based relative clustering validation. _Patterns_, 2(4), 100228.
