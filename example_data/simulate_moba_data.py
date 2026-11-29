@@ -80,6 +80,8 @@ leave_age[leave] = rng.uniform(0, 13, leave.sum())
 # end of the KUHR extract (here mid-2021: the 2009 cohort is observed until about 12 years).
 data_end = 2021.5
 birth_time = birth_year + rng.random(n_children)        # birth date as a decimal year
+# derive birth month from birth_time and birth_year
+birth_month = np.floor((birth_time - birth_year) * 12).astype(int) + 1   # 1-12, as birth_month in MoBa
 follow_up_end = np.minimum(13.0, data_end - birth_time)
 
 # 4. Episodes in each observed window, as episodes per year
@@ -125,4 +127,40 @@ print(f"Children who left Norway (unknown to the registry): {leave.mean():.1%}")
 print(f"Children with the last window only partially observed: {(follow_up_end < 13).mean():.1%}")
 print("True groups:", pd.Series(group).value_counts().to_dict())
 print(f"Files written to {out_dir}")
+
+# 6. The same data in the MoBa format, to test the preparation script: one row per child, one column per
+# ICPC-2 chapter and age window with the episode COUNTS, and zero also for windows without data (after the
+# end of the registry data), as in the MoBa files. The simulated types are mapped to chapters (respiratory
+# = R, ear = H, gastrointestinal = D); the other chapters are all zero.
+
+# moba_window: convert labels for time windows into MoBa format
+moba_window = {'0-6m': '0_6m', '6-18m': '6_18m', '18m-3y': '18m_3y', '3-6y': '3_6yrs',
+               '6-10y': '6_10yrs', '10-13y': '10_13yrs'}
+# chapter_of: to which capter each infection catgery belongs to? Only infections of interest will be mapped
+chapter_of = {'Respiratory': 'R', 'Ear': 'H', 'Gastro': 'D'}
+all_chapters = ['A', 'B', 'D', 'F', 'H', 'K', 'L', 'N', 'R', 'S', 'T', 'U', 'X', 'Y']
+
+# episodes_long: `counts` holds episodes per year, while the MoBa files hold the NUMBER of episodes in
+# each window. We go back to the counts by multiplying the rate by the observed years (the inverse of
+# the division in section 4). The table is still long (child x window); it is reshaped to wide below.
+episodes_long = counts[['Subject_ID', 'Window']].copy()
+for infection in base_rates:
+    # back from episodes per year to the number of episodes
+    episodes_long[infection] = (counts[infection] * counts['Observed_years']).round().astype(int)
+
+# Generate MoBa dataset using the same variable names
+moba = pd.DataFrame({'ID_2445': child_id, 'PREG_ID_2445': child_id, 'M_ID_2445': family_id,
+                     'sex': np.where(sex == 1, 1, 2), 'birth_year': birth_year, 'birth_month': birth_month})
+for window, suffix in moba_window.items():
+    in_window = episodes_long[episodes_long['Window'] == window].set_index('Subject_ID')
+    for chapter in all_chapters:
+        column = f'{chapter}_KUHR_{suffix}'
+        infection = next((inf for inf, ch in chapter_of.items() if ch == chapter), None)
+        if infection is None:
+            moba[column] = 0                                     # chapter not simulated
+        else:
+            # windows without a row (after the end of the data) get 0, as in MoBa
+            moba[column] = in_window[infection].reindex(child_id).fillna(0).astype(int).to_numpy()
+moba.to_csv(os.path.join(out_dir, 'moba_wide.csv'), index=False)
+print(f"MoBa-format file: {moba.shape[0]} children, {moba.shape[1]} columns")
 
