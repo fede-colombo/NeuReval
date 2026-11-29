@@ -37,8 +37,7 @@ group_probs = {'early': 0.45, 'persistent': 0.35, 'late': 0.20}
 # Average episodes per year of each type, for a child with relative rate 1 (indicative values, not KUHR estimates)
 base_rates = {'Respiratory': 0.8, 'Ear': 0.5, 'Gastro': 0.2}
 # Birth cohort: slightly more contacts in the older cohorts (a confounder to correct for)
-# This confounder is introduced to see if the pipeline corrects for birth year as dummy
-cohort_effect = {2006: 1.10, 2007: 1.05, 2008: 1.00, 2009: 0.95}
+cohort_effect = {year: 1.0 + 0.025 * (2008 - year) for year in range(1999, 2010)}
 
 rng = np.random.default_rng(seed)
 
@@ -49,7 +48,11 @@ n_children = len(family_index)
 child_id = np.array([f'child-{i:05d}' for i in range(n_children)])
 family_id = np.array([f'fam-{f:05d}' for f in family_index])
 sex = rng.integers(0, 2, n_children)                   # 1 = boy
-birth_year = rng.integers(2006, 2010, n_children)      # 2006-2009 (the upper limit is excluded)
+# Birth years 1999-2009, as in MoBa: main cohort 2006-2009 (70% of the children here) and sensitivity cohort
+# born before 2006, when KUHR did not exist yet: their first windows have no data (zeros in the MoBa file)
+years = np.arange(1999, 2010)
+year_weights = np.where(years >= 2006, 0.70 / 4, 0.30 / 7)
+birth_year = rng.choice(years, size=n_children, p=year_weights)
 daycare = rng.binomial(1, 0.7, n_children)
 
 # True group of each child; half of the siblings have the same group as the first child of the family
@@ -78,23 +81,26 @@ leave_age[leave] = rng.uniform(0, 13, leave.sum())
 # End of the registry data (administrative censoring), known for every child from the date of birth:
 # windows after it are missing, the window in which it falls is partially observed. Set data_end to the
 # end of the KUHR extract (here mid-2021: the 2009 cohort is observed until about 12 years).
+kuhr_start = 2006.0     # KUHR starts on 1 January 2006: no registry data before
 data_end = 2021.5
 birth_time = birth_year + rng.random(n_children)        # birth date as a decimal year
 # derive birth month from birth_time and birth_year
 birth_month = np.floor((birth_time - birth_year) * 12).astype(int) + 1   # 1-12, as birth_month in MoBa
 follow_up_end = np.minimum(13.0, data_end - birth_time)
+# Age at the start of the registry data: 0 for children born from 2006, older for children born before
+follow_up_start = np.maximum(0.0, kuhr_start - birth_time)
 
 # 4. Episodes in each observed window, as episodes per year
 # For each children and window, the expected rate is  level x shape x cohort x sex x daycare
 rows = []
 for i in range(n_children):
     for w, (label, start, end) in enumerate(windows):
-        observed = min(end, follow_up_end[i]) - start
+        observed = min(end, follow_up_end[i]) - max(start, follow_up_start[i])
         if observed <= 0:
-            continue       # window after the end of the registry data: no row (missing, not zero)
+            continue       # window outside the registry data (before 2006 or after the end): no row
         # Years actually spent in Norway in this window: after emigration there are no contacts,
         # but the registry does not know it and counts the whole observed time
-        in_norway = max(0.0, min(end, follow_up_end[i], leave_age[i]) - start)
+        in_norway =max(0.0, min(end, follow_up_end[i], leave_age[i]) - max(start, follow_up_start[i]))
         row = {'Subject_ID': child_id[i], 'Window': label, 'Observed_years': round(observed, 3)}
         for infection, base in base_rates.items():
             rate = base * level[i] * shapes[group[i]][w] * cohort_effect[birth_year[i]]
@@ -162,5 +168,8 @@ for window, suffix in moba_window.items():
             # windows without a row (after the end of the data) get 0, as in MoBa
             moba[column] = in_window[infection].reindex(child_id).fillna(0).astype(int).to_numpy()
 moba.to_csv(os.path.join(out_dir, 'moba_wide.csv'), index=False)
+cohort = pd.Series(np.where(birth_year >= 2006, 'main 2006-2009', 'before 2006'), index=child_id)
+print("Observed windows by birth cohort (true data, before the preparation script):")
+print(pd.crosstab(cohort.reindex(windows_per_child.index), windows_per_child))
 print(f"MoBa-format file: {moba.shape[0]} children, {moba.shape[1]} columns")
 
