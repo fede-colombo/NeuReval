@@ -55,6 +55,9 @@ family_col = 'Family_ID'                          # family of each child: siblin
 sex_col = 'Sex'                                   # confounder
 birth_year_col = 'Birth_year'                     # confounder
 daycare_col = None                                # if available
+# Birth cohorts to analyse: main analysis 2006-2009. Sensitivity analysis: children born before 2006
+# (fewer observed windows, as KUHR started in 2006), e.g. cohort_years = list(range(1999, 2006))
+cohort_years = list(range(2006, 2010))
 time_col = 'Window'                               # time window: use numbers (1, 2, 3, ...)
 count_cols = ['Respiratory', 'Ear', 'Gastro']     # one trajectory for each type (or a single column, e.g. total)
 # Order of the time windows, if windows contain labels (e.g., ['6-18m', '18m-3y', '3-6y', '6-10y', '10-13y'])
@@ -96,6 +99,9 @@ shape.columns = shape.columns.droplevel(0)
 
 # Subjects with enough observed windows for every type
 complete = shape.notna().all(axis=1) & level.notna().all(axis=1)
+# Only the children of the selected birth cohorts
+in_cohort = shape.index.map(subject_data[birth_year_col]).isin(cohort_years)
+complete = complete & in_cohort
 
 # Children with no episodes in any window (level 0 for every type): outside the clustering, as reference group
 # (analysis plan). They all have the same trajectory (zero everywhere): in the clustering they would form a
@@ -105,7 +111,7 @@ reference = shape.index[no_episodes]
 pd.Series(reference, name=id_col).to_csv('Reference_group_no_episodes.csv', index=False)
 
 subjects = shape.index[complete & ~no_episodes]
-print(f"Subjects: {len(shape)}; with enough observed windows: {complete.sum()}; "
+print(f"Subjects: {len(shape)}; in the selected cohorts with enough observed windows: {complete.sum()}; "
       f"without episodes (reference group): {len(reference)}; clustered: {len(subjects)}")
  
 # Training and hold-out subjects
@@ -125,7 +131,7 @@ X_tr = shape.loc[subjects_tr].reset_index(drop=True)
 modalities = {col: X_tr.filter(like=f'{col}_') for col in count_cols}
 # Confounders of the analysis plan: sex, birth year as dummy variables (the same columns for every set of
 # subjects, as the categories are taken from the whole sample) and day care, if available
-birth_years = sorted(subject_data[birth_year_col].dropna().unique())
+birth_years = sorted(set(cohort_years) & set(subject_data[birth_year_col].dropna().unique()))
 
 def make_covariates(ids):
     """Confounders of the given subjects, one row per subject (in the order of ids)."""
