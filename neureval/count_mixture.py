@@ -22,8 +22,16 @@ The model is estimated by maximum likelihood with the EM algorithm, from several
   classifier for NeuReval, with counts and observed time side by side in one table.
 """
 import numpy as np
-from scipy.special import logsumexp
 from sklearn.base import BaseEstimator, ClassifierMixin, ClusterMixin
+
+
+def _logsumexp_rows(a):
+    """log(sum(exp(a))) of each row, computed stably. Plain numpy: much faster than scipy.special.logsumexp
+    on the small arrays of each EM iteration, where scipy's input checks take most of the time."""
+    m = a.max(axis=1, keepdims=True)
+    m[~np.isfinite(m)] = 0.0
+    with np.errstate(divide='ignore'):            # a row of -inf gives -inf, as in scipy
+        return np.log(np.exp(a - m).sum(axis=1)) + m[:, 0]
 
 
 class ConditionalPoissonMixture:
@@ -116,11 +124,11 @@ class ConditionalPoissonMixture:
 
     def _e_step(self, y, e, weights, shapes):
         log_joint = self._loglik_groups(y, e, shapes) + np.log(weights)
-        log_total = logsumexp(log_joint, axis=1)
+        log_total = _logsumexp_rows(log_joint)
         return np.exp(log_joint - log_total[:, None]), log_total.mean()
 
     def _loglik(self, y, e, weights, shapes):
-        return logsumexp(self._loglik_groups(y, e, shapes) + np.log(weights), axis=1).sum()
+        return _logsumexp_rows(self._loglik_groups(y, e, shapes) + np.log(weights)).sum()
 
     def _m_step(self, y, e, resp, shapes):
         weights = resp.sum(axis=0) + 1e-12

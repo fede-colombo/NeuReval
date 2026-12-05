@@ -228,3 +228,14 @@ def test_clone_keeps_the_parameters():
     assert clone(classifier).get_params() == classifier.get_params()
     mixture.set_params(n_components=4)
     assert mixture.n_components == 4
+
+
+def test_logsumexp_rows_matches_scipy():
+    """The numpy log-sum-exp used in the EM gives the same values as scipy's, also with -inf entries."""
+    from scipy.special import logsumexp
+    from neureval.count_mixture import _logsumexp_rows
+    rng = np.random.default_rng(0)
+    a = rng.normal(scale=50, size=(200, 4))
+    a[0, :] = -np.inf
+    a[1, 2] = -np.inf
+    np.testing.assert_allclose(_logsumexp_rows(a), logsumexp(a, axis=1))
