@@ -9,7 +9,7 @@
 # time window), e.g. number of infections of each type in each age window:
 #   0. Import data
 #   1. Composition of the counts in each row, and rows without counts
-#   2. Clustering of the states with NeuReval (all the rows of a subject in the same fold)
+#   2. Clustering of the states with NeuReval (all the rows of a subject, or of a family, in the same fold)
 #   3. States of all rows and description of the states
 #   4. Sequences of states and transition matrices
 #   5. Regression model of the transitions (e.g. PRS and SES)
@@ -17,7 +17,8 @@
 #   7. Clusters of sequences of states: subjects with similar courses over time (optional)
 # Run the sections in order. If a hold-out set is used, sections 2-5 use only the training subjects,
 # so that the hold-out subjects are not used to choose the number of states. To choose the clustering and classifier parameters, run the grid search of
-# 01_grid_search.py on the same features (section 1 below), with group_col = 'Subject_ID'.
+# 01_grid_search.py on the same features (section 1 below), with group_col = 'Subject_ID' (or the family ID,
+# see family_col below).
 
 # Make the required imports
 import os
@@ -62,6 +63,12 @@ cov = load_table(os.path.join(data_path, cov_file))
 subject_data = load_table(os.path.join(data_path, subject_file))
 
 id_col = 'Subject_ID'                                     # subject ID (same name in all files)
+# Family of each subject (column of subject_file), if the data contain related subjects (e.g. siblings):
+# all the rows of a family are then kept in the same cross-validation fold, so that the validation folds
+# contain only families not seen in training (with siblings split between folds the stability would be too
+# optimistic). None: each subject is its own group. Sequences and transitions are always per subject.
+family_col = None
+# family_col = 'Family_ID'
 time_col = 'Window'                                       # time window: use numbers (1, 2, 3, ...)
 count_cols = ['Respiratory', 'Ear', 'Gastro', 'Skin']     # one column for each type of count
 # Types with very few counts (e.g. counts in a small fraction of the rows) can form a state of their own,
@@ -76,6 +83,15 @@ if not (counts_data[id_col].equals(cov[id_col]) and counts_data[time_col].equals
 groups = counts_data[id_col].to_numpy()
 window = counts_data[time_col].to_numpy()
 print(f"{len(counts_data)} rows, {len(np.unique(groups))} subjects, windows {sorted(pd.unique(window))}")
+# Groups for the cross-validation: the subject, or its family
+if family_col is not None:
+    family = subject_data.set_index(id_col)[family_col]
+    cv_groups = pd.Series(groups).map(family).to_numpy()
+    if pd.isna(cv_groups).any():
+        raise Exception(f'{family_col} is missing in {subject_file} for some subjects of the counts file')
+    print(f"Cross-validation groups: {len(np.unique(cv_groups))} families")
+else:
+    cv_groups = groups
 
 # Hold-out set (optional, section 6): a file with the IDs of the training subjects (column id_col;
 # repeated IDs are allowed). All the rows of these subjects are used in sections 2-5, all the rows of the
@@ -119,7 +135,7 @@ if adjust_for_window:
 
 # Rows to cluster (rows with counts of the training subjects): same rows of features, covariates and IDs
 to_cluster = informative & training
-feat_tr, cov_tr, groups_tr = select_rows(to_cluster, features, covariates_all, groups)
+feat_tr, cov_tr, groups_tr = select_rows(to_cluster, features, covariates_all, cv_groups)
 
 
 ### 2. CLUSTERING OF THE STATES WITH NEUREVAL
@@ -127,17 +143,26 @@ feat_tr, cov_tr, groups_tr = select_rows(to_cluster, features, covariates_all, g
 # Clustering and classifier algorithms (use the parameters selected with the grid search).
 # With many rows (e.g. tens of thousands) prefer a fast classifier (e.g. logistic regression):
 # an SVM with rbf kernel becomes very slow.
+# n_jobs: number of parallel processes (-1 = all the processors of the computer)
 c = GaussianMixture(covariance_type='full', n_init=10, random_state=42)
 s = LogisticRegression(max_iter=1000)
-findbestclust = FindBestClustCVConfounds(c, s, preprocessing=None, nfold=2, nrand=10, n_jobs=1,
+findbestclust = FindBestClustCVConfounds(c, s, preprocessing=None, nfold=2, nrand=10, n_jobs=-1,
                                          nclust_range=list(range(2, 7)))
 
-# groups: all the rows of a subject are kept in the same fold
+# groups: all the rows of a subject (or of a family, with family_col) are kept in the same fold
 metrics, bestncl, tr_lab = findbestclust.best_nclust_confounds(feat_tr, {'counts': feat_tr}, {'counts': cov_tr},
                                                                iter_cv=10, groups=groups_tr)
 print(f"Best number of states (rows with counts): {bestncl}")
 stab_mean, (_, stab_ci) = metrics['val'][bestncl]
 print(f"Validation set normalized stability: {stab_mean:.3f} +/- {stab_ci:.3f} (mean +/- half-width of the 95% CI)")
+
+# Stability of every number of states: report the whole profile, not only the minimum. Every solution with a
+# normalized stability well below 1 is replicable; the best one is the most replicable, not necessarily the only one.
+profile = pd.DataFrame([(k, m, ci) for k, (m, (_, ci)) in metrics['val'].items()],
+                       columns=['n_clusters', 'normalized_stability', 'ci_half_width'])
+print("Normalized stability of each number of states (validation folds):")
+print(profile.round(3).to_string(index=False))
+profile.to_csv('Stability_profile_states.csv', index=False)
 
 cv_per_fold, cv_summary = cv_agreement_metrics(findbestclust.cv_results_)
 print(cv_summary.loc[cv_summary.ncl == bestncl].T.to_string(header=False))
@@ -222,14 +247,14 @@ if training_ids_file is None:
     raise Exception('Section 6 requires a hold-out set: set training_ids_file in section 0 and run all sections again')
 
 # Rows with counts of all subjects; training and hold-out rows as boolean masks on these rows
-feat_inf, cov_inf, groups_inf = select_rows(informative, features, covariates_all, groups_all)
+feat_inf, cov_inf, groups_inf = select_rows(informative, features, covariates_all, cv_groups)
 tr_idx = training[informative]
 val_idx = ~tr_idx
 print(f"Rows with counts: {tr_idx.sum()} of training subjects, {val_idx.sum()} of hold-out subjects")
 
 # Same algorithms as in section 2. tr_lab: the classifier learns the states of section 2, so that the
-# hold-out subjects get the same state numbers as in sections 3-5. groups checks that no subject is in
-# both sets.
+# hold-out subjects get the same state numbers as in sections 3-5. groups checks that no subject (or family,
+# with family_col) is in both sets.
 out = findbestclust.evaluate_confounds(feat_inf, {'counts': feat_inf}, {'counts': cov_inf}, tr_idx, val_idx,
                                        nclust=bestncl, tr_lab=tr_lab, groups=groups_inf)
 print(f"Hold-out normalized stability: {out.test_stability:.3f} "
@@ -270,8 +295,8 @@ pd.DataFrame({id_col: groups_all[holdout], time_col: window_all[holdout], 'Assig
 ### 7. CLUSTERS OF SEQUENCES OF STATES (OPTIONAL)
 
 # Subjects with similar sequences of states (e.g. "ear infections in the first years, then no infections")
-# are grouped with NeuReval. Each subject is one row (no groups). Run sections 0-4 first and, for the
-# validation in the hold-out set, section 6.
+# are grouped with NeuReval. Each subject is one row; with family_col, siblings are kept in the same fold.
+# Run sections 0-4 first and, for the validation in the hold-out set, section 6.
 # encoding='onehot': subjects are similar if they are in the same states at the same times (timing matters);
 # encoding='duration': proportion of time spent in each state and number of changes (timing ignored).
 # max_missing: subjects with more missing windows are excluded; missing windows of the others are filled
@@ -282,14 +307,17 @@ print(f"Subjects with sequences: {len(seq_feat)} (excluded for missing windows: 
 # Covariates of each subject for the confound correction (e.g. sex), from the subject-level file
 seq_cov = subject_data.set_index(id_col).loc[seq_feat.index, ['Sex']].astype(float).reset_index(drop=True)
 X_seq = seq_feat.reset_index(drop=True)
+# Groups for the cross-validation: the family of each subject (None: each subject is its own group)
+seq_groups = None if family_col is None else family.loc[seq_feat.index].to_numpy()
 
 # Clustering and classifier algorithms: k-means works well with one-hot sequences
 c_seq = KMeans(n_init=10, random_state=42)
 s_seq = LogisticRegression(max_iter=1000)
-findbest_seq = FindBestClustCVConfounds(c_seq, s_seq, preprocessing=None, nfold=2, nrand=10, n_jobs=1,
+findbest_seq = FindBestClustCVConfounds(c_seq, s_seq, preprocessing=None, nfold=2, nrand=10, n_jobs=-1,
                                         nclust_range=list(range(2, 7)))
 metrics_seq, bestncl_seq, seq_lab = findbest_seq.best_nclust_confounds(X_seq, {'sequences': X_seq},
-                                                                       {'sequences': seq_cov}, iter_cv=10)
+                                                                       {'sequences': seq_cov}, iter_cv=10,
+                                                                       groups=seq_groups)
 print(f"Best number of clusters of sequences: {bestncl_seq}")
 stab_mean, (_, stab_ci) = metrics_seq['val'][bestncl_seq]
 print(f"Validation set normalized stability: {stab_mean:.3f} +/- {stab_ci:.3f}")
@@ -315,7 +343,9 @@ if training_ids_file is not None:
         .astype(float).reset_index(drop=True)
     tr_seq = np.r_[np.ones(len(seq_feat), dtype=bool), np.zeros(len(seq_feat_ho), dtype=bool)]
     out_seq = findbest_seq.evaluate_confounds(X_all, {'sequences': X_all}, {'sequences': cov_all_seq},
-                                              tr_seq, ~tr_seq, nclust=bestncl_seq, tr_lab=seq_lab)
+                                              tr_seq, ~tr_seq, nclust=bestncl_seq, tr_lab=seq_lab,
+                                              groups=None if family_col is None else
+                                              family.loc[list(seq_feat.index) + list(seq_feat_ho.index)].to_numpy())
     print(f"Clusters of sequences, hold-out normalized stability: {out_seq.test_stability:.3f}")
     seq_val_metrics, _ = agreement_metrics(out_seq.test_cllab, out_seq.test_classlab)
     print(f"Balanced accuracy {seq_val_metrics['balanced_accuracy']:.3f}, kappa {seq_val_metrics['cohen_kappa']:.3f}")

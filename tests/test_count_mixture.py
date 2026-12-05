@@ -228,3 +228,25 @@ def test_clone_keeps_the_parameters():
     assert clone(classifier).get_params() == classifier.get_params()
     mixture.set_params(n_components=4)
     assert mixture.n_components == 4
+
+
+def test_logsumexp_rows_matches_scipy():
+    """The numpy log-sum-exp used in the EM gives the same values as scipy's, also with -inf entries."""
+    from scipy.special import logsumexp
+    from neureval.count_mixture import _logsumexp_rows
+    rng = np.random.default_rng(0)
+    a = rng.normal(scale=50, size=(200, 4))
+    a[0, :] = -np.inf
+    a[1, 2] = -np.inf
+    np.testing.assert_allclose(_logsumexp_rows(a), logsumexp(a, axis=1))
+
+
+def test_small_em_reaches_the_same_solution():
+    """Small EM (default) and full EM from every start reach the same likelihood and the same groups,
+    with fewer iterations."""
+    counts, exposure, labels = simulate(n_per_group=200, rate=3.0, missing=0.2, seed=3)
+    small = ConditionalPoissonMixture(n_components=3, n_init=10, random_state=0).fit(counts, exposure)
+    full = ConditionalPoissonMixture(n_components=3, n_init=10, random_state=0, init_iter=None).fit(counts, exposure)
+    assert small.loglik_ >= full.loglik_ - 1e-3 * abs(full.loglik_)
+    assert adjusted_rand_score(small.predict(counts, exposure), full.predict(counts, exposure)) > 0.95
+    assert CountTrajectoryMixture(init_iter=None, n_best=1).get_params()['n_best'] == 1

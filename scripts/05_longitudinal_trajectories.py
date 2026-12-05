@@ -344,3 +344,23 @@ pd.DataFrame.from_dict({'normalized_stability': out.test_stability, **val_metric
 val_cm.to_csv('Val_confusion_matrix_trajectories.csv')
 pd.Series(out.test_classlab, index=subjects_ho, name='Assigned_trajectory_cluster') \
     .to_csv('Val_trajectory_clusters_per_subject.csv', index_label=id_col)
+
+# Solution with one cluster more (section 2b): the same validation in the hold-out set. A finer distinction
+# found in the training set (e.g. a stable split inside one cluster) is reported only if it replicates here.
+if save_next_solution:
+    out_next = fb_next.evaluate_confounds(X_all, mod_all, cov_all, tr_idx, ~tr_idx,
+                                          nclust=k_next, tr_lab=lab_next, groups=groups_all)
+    print(f"Solution with {k_next} clusters, hold-out normalized stability: {out_next.test_stability:.3f}")
+    val_next, val_cm_next = agreement_metrics(out_next.test_cllab, out_next.test_classlab)
+    for name, value in val_next.items():
+        print(f"{name:>24} = {value:.3f}" if isinstance(value, float) else f"{name:>24} = {value}")
+    pd.DataFrame.from_dict({'normalized_stability': out_next.test_stability, **val_next}, orient='index',
+                           columns=['value']).to_csv(f'Val_metrics_trajectories_k{k_next}.csv')
+    val_cm_next.to_csv(f'Val_confusion_matrix_trajectories_k{k_next}.csv')
+    labels_next_ho = pd.Series(out_next.test_classlab, index=subjects_ho, name=f'Assigned_trajectory_cluster_k{k_next}')
+    labels_next_ho.to_csv(f'Val_trajectory_clusters_per_subject_k{k_next}.csv', index_label=id_col)
+    # How the hold-out subjects of each cluster of the best solution are divided in the solution with one more
+    # cluster: the same pattern as in the training set (section 2b) supports the hierarchical structure
+    print(f"Hold-out: clusters of the best solution (rows) against the solution with {k_next} (columns):")
+    print(pd.crosstab(pd.Series(out.test_classlab, index=subjects_ho, name='Assigned_trajectory_cluster'),
+                      labels_next_ho))
