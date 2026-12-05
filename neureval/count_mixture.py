@@ -15,7 +15,10 @@ given the total, the events are distributed across the observed windows with pro
 proportional to shape_gw x exposure_iw (multinomial). The groups therefore describe the timing of
 the events, not their number. Effects that multiply the level (e.g. sex, birth cohort) cancel too.
 
-The model is estimated by maximum likelihood with the EM algorithm, from several random starts.
+The model is estimated by maximum likelihood with the EM algorithm, from several random starts. By default
+the starts are selected with a short EM ("small EM", Biernacki, Celeux & Govaert 2003, Computational
+Statistics & Data Analysis 41, 561-575): every start runs a few iterations, and only the start (or the
+n_best starts) with the highest likelihood is run to convergence.
 
 - ConditionalPoissonMixture: the model, with counts and observed time as two tables.
 - CountTrajectoryMixture and CountTrajectoryClassifier: the same model as clustering method and as
@@ -48,6 +51,13 @@ class ConditionalPoissonMixture:
     :type tol: float
     :param random_state: seed of the random starts. Default None.
     :type random_state: int
+    :param init_iter: iterations of the short EM run from each random start ("small EM"): only the n_best
+        starts with the highest likelihood after init_iter iterations are run to convergence. None: every
+        start is run to convergence (slower). Default 50.
+    :type init_iter: int or None
+    :param n_best: number of starts run to convergence after the short EM. Default 1 (on simulated data,
+        3 gave no better solutions).
+    :type n_best: int
 
     Attributes after fit: weights_ (proportion of each group), shapes_ (relative rate of each group
     in each window, mean 1 over the windows: 2 = twice the subject's average), loglik_ (log-likelihood
@@ -57,12 +67,15 @@ class ConditionalPoissonMixture:
     the group proportions. Exclude them before fitting (e.g. as a reference group).
     """
 
-    def __init__(self, n_components=2, n_init=10, max_iter=500, tol=1e-6, random_state=None):
+    def __init__(self, n_components=2, n_init=10, max_iter=500, tol=1e-6, random_state=None, init_iter=50,
+                 n_best=1):
         self.n_components = n_components
         self.n_init = n_init
         self.max_iter = max_iter
         self.tol = tol
         self.random_state = random_state
+        self.init_iter = init_iter
+        self.n_best = n_best
 
     def fit(self, counts, exposure):
         """
@@ -77,23 +90,38 @@ class ConditionalPoissonMixture:
         """
         y, e = self._check(counts, exposure)
         rng = np.random.default_rng(self.random_state)
-        best = None
+        short = self.init_iter is not None and self.n_init > max(1, self.n_best)
+        starts = []
         for _ in range(self.n_init):
             # random start: random membership probabilities, then shapes and weights from them
             resp = rng.dirichlet(np.ones(self.n_components), size=len(y))
             weights, shapes = self._m_step(y, e, resp, None)
-            previous = -np.inf
-            for n_iter in range(1, self.max_iter + 1):
-                resp, mean_loglik = self._e_step(y, e, weights, shapes)
-                weights, shapes = self._m_step(y, e, resp, shapes)
-                if abs(mean_loglik - previous) < self.tol:
-                    break
-                previous = mean_loglik
-            loglik = self._loglik(y, e, weights, shapes)
-            if best is None or loglik > best[0]:
-                best = (loglik, weights, shapes, n_iter)
-        self.loglik_, self.weights_, self.shapes_, self.n_iter_ = best
+            # small EM: a few iterations from each start; otherwise each start runs to convergence
+            weights, shapes, n_iter, converged = self._em(y, e, weights, shapes,
+                                                           self.init_iter if short else self.max_iter)
+            starts.append((self._loglik(y, e, weights, shapes), weights, shapes, n_iter, converged))
+        if short:
+            # the n_best starts with the highest likelihood are run to convergence
+            starts = sorted(starts, key=lambda start: start[0], reverse=True)[:self.n_best]
+            for i, (loglik, weights, shapes, n_iter, converged) in enumerate(starts):
+                if not converged:
+                    weights, shapes, more, _ = self._em(y, e, weights, shapes, self.max_iter - n_iter)
+                    starts[i] = (self._loglik(y, e, weights, shapes), weights, shapes, n_iter + more, True)
+        loglik, weights, shapes, n_iter, _ = max(starts, key=lambda start: start[0])
+        self.loglik_, self.weights_, self.shapes_, self.n_iter_ = loglik, weights, shapes, n_iter
         return self
+
+    def _em(self, y, e, weights, shapes, n_steps):
+        """Up to n_steps EM iterations; returns weights, shapes, iterations done and whether it converged."""
+        previous = -np.inf
+        n_iter = 0
+        for n_iter in range(1, n_steps + 1):
+            resp, mean_loglik = self._e_step(y, e, weights, shapes)
+            weights, shapes = self._m_step(y, e, resp, shapes)
+            if abs(mean_loglik - previous) < self.tol:
+                return weights, shapes, n_iter, True
+            previous = mean_loglik
+        return weights, shapes, n_iter, False
 
     def predict_proba(self, counts, exposure):
         """Probability that each subject belongs to each group, (n_subjects, n_components)."""
@@ -182,17 +210,20 @@ class CountTrajectoryMixture(BaseEstimator, ClusterMixin):
     Parameters as in ConditionalPoissonMixture.
     """
 
-    def __init__(self, n_components=2, n_init=10, max_iter=500, tol=1e-6, random_state=None):
+    def __init__(self, n_components=2, n_init=10, max_iter=500, tol=1e-6, random_state=None, init_iter=50,
+                 n_best=1):
         self.n_components = n_components
         self.n_init = n_init
         self.max_iter = max_iter
         self.tol = tol
         self.random_state = random_state
+        self.init_iter = init_iter
+        self.n_best = n_best
 
     def fit(self, X, y=None):
         counts, exposure = _split_counts_exposure(X)
         self.model_ = ConditionalPoissonMixture(self.n_components, self.n_init, self.max_iter, self.tol,
-                                                self.random_state).fit(counts, exposure)
+                                                self.random_state, self.init_iter, self.n_best).fit(counts, exposure)
         self.shapes_, self.weights_ = self.model_.shapes_, self.model_.weights_
         self.labels_ = self.model_.predict(counts, exposure)
         return self
