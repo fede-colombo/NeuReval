@@ -146,6 +146,27 @@ def snf(affinities, K=20, t=20):
     return (fused + fused.T + np.eye(n)) / 2
 
 
+def mean_fusion(affinities):
+    """
+    Fuse the similarity networks of several views by their average, without the iterative
+    diffusion of SNF: each view weighs the same, and structure present in one view only is not
+    weakened by the other views. Each network is normalized as in :func:`snf` before averaging.
+
+    :param affinities: similarity networks of the views, as returned by :func:`affinity_matrix`.
+    :type affinities: list of ndarray, (n_samples, n_samples)
+    :return: fused network.
+    :rtype: ndarray, (n_samples, n_samples)
+    """
+    n = affinities[0].shape[0]
+    P = []
+    for W in affinities:
+        W = W / W.sum(axis=1, keepdims=True)
+        P.append((W + W.T) / 2)
+    fused = np.mean(P, axis=0)
+    fused = fused / fused.sum(axis=1, keepdims=True)
+    return (fused + fused.T + np.eye(n)) / 2
+
+
 def _as_2d(X):
     X = np.asarray(X, dtype=float)
     X = X.reshape(-1, 1) if X.ndim == 1 else X
@@ -166,10 +187,11 @@ def _split_views(X, view_sizes):
     return [X[:, bounds[i]:bounds[i + 1]] for i in range(len(sizes))]
 
 
-def fused_network(X, view_sizes=None, K=20, mu=0.5, t=20, metric='euclidean', normalize=True):
+def fused_network(X, view_sizes=None, K=20, mu=0.5, t=20, metric='euclidean', normalize=True, fusion='snf'):
     """
     Fused network of the subjects in X (views given by view_sizes): affinity_matrix for each view,
-    then snf. K is reduced to n_samples - 1 if larger.
+    then snf (fusion='snf') or the average of the networks (fusion='mean'). K is reduced to
+    n_samples - 1 if larger.
 
     :return: fused network and the networks of the single views.
     :rtype: ndarray (n_samples, n_samples), list of ndarray
@@ -177,7 +199,11 @@ def fused_network(X, view_sizes=None, K=20, mu=0.5, t=20, metric='euclidean', no
     K = int(min(K, X.shape[0] - 1))
     affinities = [affinity_matrix(V, K=K, mu=mu, metric=metric, normalize=normalize)
                   for V in _split_views(X, view_sizes)]
-    return snf(affinities, K=K, t=t), affinities
+    if fusion == 'snf':
+        return snf(affinities, K=K, t=t), affinities
+    if fusion == 'mean':
+        return mean_fusion(affinities), affinities
+    raise ValueError(f"fusion must be 'snf' or 'mean', not {fusion!r}.")
 
 
 # Fused networks computed by SNFClassifier, kept for reuse: NeuReval refits the classifier with
@@ -191,8 +217,8 @@ def _cached_fused_network(X, params):
     if key in _FUSED_CACHE:
         _FUSED_CACHE.move_to_end(key)
         return _FUSED_CACHE[key]
-    view_sizes, K, mu, t, metric, normalize = params
-    fused, _ = fused_network(X, view_sizes, K, mu, t, metric, normalize)
+    view_sizes, K, mu, t, metric, normalize, fusion = params
+    fused, _ = fused_network(X, view_sizes, K, mu, t, metric, normalize, fusion)
     _FUSED_CACHE[key] = fused
     if len(_FUSED_CACHE) > _FUSED_CACHE_SIZE:
         _FUSED_CACHE.popitem(last=False)
@@ -223,6 +249,9 @@ class SNFClustering(BaseEstimator, ClusterMixin):
     :type normalize: bool
     :param random_state: seed of the k-means step of spectral clustering.
     :type random_state: int
+    :param fusion: 'snf' (default): similarity network fusion; 'mean': average of the networks of
+        the views, without diffusion (structure present in one view only is not weakened).
+    :type fusion: str
 
     Attributes after fit: `labels_` (cluster of each subject), `fused_network_` (fused similarity
     network, e.g. for diffusion map embedding), `affinity_matrices_` (network of each view before
@@ -230,7 +259,7 @@ class SNFClustering(BaseEstimator, ClusterMixin):
     """
 
     def __init__(self, n_clusters=2, view_sizes=None, K=20, mu=0.5, t=20, metric='euclidean',
-                 normalize=True, random_state=None):
+                 normalize=True, random_state=None, fusion='snf'):
         self.n_clusters = n_clusters
         self.view_sizes = view_sizes
         self.K = K
@@ -239,6 +268,7 @@ class SNFClustering(BaseEstimator, ClusterMixin):
         self.metric = metric
         self.normalize = normalize
         self.random_state = random_state
+        self.fusion = fusion
 
     def fit(self, X, y=None):
         X = _as_2d(X)
@@ -247,7 +277,7 @@ class SNFClustering(BaseEstimator, ClusterMixin):
             raise ValueError(f"{n} subjects are not enough for {self.n_clusters} clusters.")
         self.K_ = int(min(self.K, n - 1))
         self.fused_network_, self.affinity_matrices_ = fused_network(
-            X, self.view_sizes, self.K_, self.mu, self.t, self.metric, self.normalize)
+            X, self.view_sizes, self.K_, self.mu, self.t, self.metric, self.normalize, self.fusion)
         spectral = SpectralClustering(n_clusters=self.n_clusters, affinity='precomputed',
                                       random_state=self.random_state)
         self.labels_ = spectral.fit_predict(self.fused_network_)
@@ -284,10 +314,12 @@ class SNFClassifier(BaseEstimator, ClassifierMixin):
     :type normalize: bool
     :param n_neighbors: number of training subjects that vote. Default None: K.
     :type n_neighbors: int
+    :param fusion: 'snf' or 'mean', as in SNFClustering.
+    :type fusion: str
     """
 
     def __init__(self, view_sizes=None, K=20, mu=0.5, t=20, metric='euclidean', normalize=True,
-                 n_neighbors=None):
+                 n_neighbors=None, fusion='snf'):
         self.view_sizes = view_sizes
         self.K = K
         self.mu = mu
@@ -295,6 +327,7 @@ class SNFClassifier(BaseEstimator, ClassifierMixin):
         self.metric = metric
         self.normalize = normalize
         self.n_neighbors = n_neighbors
+        self.fusion = fusion
 
     def fit(self, X, y):
         self.X_ = _as_2d(X)
@@ -307,7 +340,7 @@ class SNFClassifier(BaseEstimator, ClassifierMixin):
 
     def _params(self):
         sizes = None if self.view_sizes is None else tuple(int(s) for s in self.view_sizes)
-        return sizes, int(self.K), float(self.mu), int(self.t), self.metric, bool(self.normalize)
+        return sizes, int(self.K), float(self.mu), int(self.t), self.metric, bool(self.normalize), self.fusion
 
     def predict_proba(self, X):
         X = _as_2d(X)

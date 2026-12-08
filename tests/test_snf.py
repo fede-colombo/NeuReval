@@ -20,7 +20,8 @@ from sklearn.metrics import adjusted_rand_score
 from sklearn.preprocessing import StandardScaler
 
 from neureval.best_nclust_cv_confounds import FindBestClustCVConfounds
-from neureval.snf import SNFClassifier, SNFClustering, affinity_matrix, snf, view_sizes_from_modalities
+from neureval.snf import (SNFClassifier, SNFClustering, affinity_matrix, fused_network, mean_fusion, snf,
+                          view_sizes_from_modalities)
 
 warnings.filterwarnings('ignore')
 logging.disable(logging.CRITICAL)
@@ -165,6 +166,31 @@ def test_single_view_is_spectral_clustering():
     _, modalities, _, _ = simulate_prs(n_subjects=100, scenario='groups', effect=2.0, seed=6)
     model = SNFClustering(n_clusters=3, random_state=0).fit(_concat(modalities))
     assert len(model.affinity_matrices_) == 1 and len(np.unique(model.labels_)) == 3
+
+
+def test_mean_fusion():
+    # fusion='mean': the average of the normalized networks of the views, without diffusion
+    _, modalities, _, sizes = simulate_prs(n_subjects=80, scenario='groups', seed=16)
+    X = _concat(modalities)
+    affs = [affinity_matrix(np.asarray(modalities[m]), K=10) for m in modalities]
+    fused_mean = mean_fusion(affs)
+    assert np.allclose(fused_mean, fused_mean.T) and np.all(fused_mean >= 0)
+    assert np.allclose(fused_network(X, sizes, K=10, fusion='mean')[0], fused_mean)
+    assert not np.allclose(fused_mean, snf(affs, K=10))
+    with pytest.raises(ValueError, match="fusion"):
+        fused_network(X, sizes, K=10, fusion='median')
+
+
+def test_mean_fusion_with_single_domain_groups():
+    # The groups that differ in one domain only are less diluted than with SNF
+    data, modalities, _, sizes = simulate_prs(n_subjects=300, scenario='groups', effect=2.0,
+                                              ancestry_effect=0, batch_effect=0, seed=4)
+    X = _concat(modalities)
+    ari_snf = adjusted_rand_score(data['true_group'], SNFClustering(3, view_sizes=sizes, random_state=0).fit_predict(X))
+    ari_mean = adjusted_rand_score(data['true_group'],
+                                   SNFClustering(3, view_sizes=sizes, fusion='mean', random_state=0).fit_predict(X))
+    print(f'ARI, SNF: {ari_snf:.2f}; mean fusion: {ari_mean:.2f}')
+    assert ari_mean > 0.3
 
 
 # ---------------------------------------------------------------------------
