@@ -21,7 +21,7 @@ setuptools.setup(
     ],
     install_requires=["numpy",
                       "scipy",
-                      "scikit-learn>=1.3",
+                      "scikit-learn>=1.8",
                       "umap-learn",
                       "matplotlib",
                       "joblib",

@@ -95,8 +95,47 @@ def _simulate_patients(n_subjects, rng):
     return patients
 
 
+def _domain_correlation(spec, n_prs, between_corr):
+    """
+    Correlation matrix between the PRS of one domain, from `spec`:
+    - dict {'n_blocks': 4, 'in_block': 0.4, 'between_blocks': 0.1}: blocks of (almost) equal size,
+      correlation 'in_block' within a block and 'between_blocks' between blocks of the domain;
+    - a square matrix (array-like, n_prs x n_prs), e.g. estimated on a reference panel;
+    - the path of a CSV file with that matrix (comma-separated, no header).
+    """
+    if isinstance(spec, dict):
+        n_blocks, r_in, r_between = spec['n_blocks'], spec['in_block'], spec['between_blocks']
+        if not 1 <= n_blocks <= n_prs:
+            raise ValueError(f"n_blocks must be between 1 and the number of PRS ({n_prs}).")
+        if not between_corr <= r_between <= r_in < 1:
+            raise ValueError("Block correlations must satisfy between_corr <= between_blocks <= in_block < 1.")
+        block = np.array_split(np.arange(n_prs), n_blocks)
+        R = np.full((n_prs, n_prs), r_between)
+        for idx in block:
+            R[np.ix_(idx, idx)] = r_in
+    else:
+        R = np.loadtxt(spec, delimiter=',') if isinstance(spec, str) else np.asarray(spec, dtype=float)
+        if R.shape != (n_prs, n_prs) or not np.allclose(R, R.T):
+            raise ValueError(f"The correlation matrix must be symmetric, {n_prs} x {n_prs}.")
+    np.fill_diagonal(R, 1.0)
+    return R
+
+
+def _domain_residual(R, between_corr, n_subjects, rng):
+    """
+    Part of the PRS of one domain not explained by the general factor, so that the PRS correlate as
+    R within the domain: covariance R - between_corr. Negative eigenvalues (possible with a matrix
+    estimated from data, if some PRS correlate less than between_corr) are set to zero.
+    """
+    C = R - between_corr
+    vals, vecs = np.linalg.eigh(C)
+    L = vecs * np.sqrt(np.clip(vals, 0, None))
+    return rng.standard_normal((n_subjects, len(R))) @ L.T
+
+
 def simulate_prs(n_subjects=385, scenario='groups', effect=1.0, within_corr=0.3, between_corr=0.1,
-                 ancestry_effect=0.4, batch_effect=0.15, domains=None, seed=0):
+                 ancestry_effect=0.4, batch_effect=0.15, domains=None, seed=0,
+                 domain_sizes=None, block_corr=None, effect_fraction=None):
     """
     Simulate standardized PRS in four domains, with cohort, diagnosis, sex, batch and genetic PCs.
 
@@ -128,6 +167,19 @@ def simulate_prs(n_subjects=385, scenario='groups', effect=1.0, within_corr=0.3,
     :type domains: list of str
     :param seed: random seed.
     :type seed: int
+    :param domain_sizes: number of PRS of some domains, replacing DOMAINS, e.g.
+        {'psychiatric': 6, 'inflammation_metabolism': 40, 'infection': 6}. Default None.
+    :type domain_sizes: dict
+    :param block_corr: correlation between the PRS of some domains, replacing within_corr: for each
+        domain a dict {'n_blocks', 'in_block', 'between_blocks'}, a correlation matrix or the path
+        of a CSV file with it (see _domain_correlation). E.g. 40 cytokines in 4 blocks:
+        {'inflammation_metabolism': {'n_blocks': 4, 'in_block': 0.4, 'between_blocks': 0.1}}.
+        PRS of different domains still correlate between_corr. Default None.
+    :type block_corr: dict
+    :param effect_fraction: share of the PRS of a domain that carry the group mean or the axes
+        (the first ones of the domain, i.e. the first block), e.g. {'inflammation_metabolism': 0.25}:
+        the group differs in only 10 of 40 cytokines. Default None: all PRS.
+    :type effect_fraction: dict
     :return: data (one row per patient: ID, cohort and covariates, true group or axes, PRS),
         modalities (one DataFrame of PRS per domain), covariates (one DataFrame per domain with the
         10 PCs and batch dummies, as NeuReval expects) and view sizes.
@@ -143,6 +195,13 @@ def simulate_prs(n_subjects=385, scenario='groups', effect=1.0, within_corr=0.3,
     cols = [list(DOMAINS).index(d) for d in domains]
     if not 0 <= between_corr <= within_corr < 1:
         raise ValueError("Correlations must satisfy 0 <= between_corr <= within_corr < 1.")
+    sizes = {**DOMAINS, **(domain_sizes or {})}
+    block_corr = block_corr or {}
+    effect_fraction = effect_fraction or {}
+    for name, option in (('domain_sizes', domain_sizes or {}), ('block_corr', block_corr),
+                         ('effect_fraction', effect_fraction)):
+        if set(option) - set(domains):
+            raise ValueError(f"{name} refers to domains not simulated: {sorted(set(option) - set(domains))}.")
     rng = np.random.default_rng(seed)
     data = pd.DataFrame({'ID': [f'S{i:04d}' for i in range(n_subjects)]})
     data = pd.concat([data, _simulate_patients(n_subjects, rng)], axis=1)
@@ -164,11 +223,20 @@ def simulate_prs(n_subjects=385, scenario='groups', effect=1.0, within_corr=0.3,
     batch_idx = np.searchsorted(batches, data['Batch'])
     modalities = {}
     for d, domain in enumerate(domains):
-        n_prs = DOMAINS[domain]
-        shared = rng.standard_normal((n_subjects, 1))          # signal common to the domain
-        own = rng.standard_normal((n_subjects, n_prs))          # signal of each PRS
-        prs = (np.sqrt(between_corr) * general + np.sqrt(within_corr - between_corr) * shared
-               + np.sqrt(1 - within_corr) * own + domain_mean[:, [d]])
+        n_prs = sizes[domain]
+        if domain in block_corr:
+            R = _domain_correlation(block_corr[domain], n_prs, between_corr)
+            prs = np.sqrt(between_corr) * general + _domain_residual(R, between_corr, n_subjects, rng)
+        else:
+            shared = rng.standard_normal((n_subjects, 1))          # signal common to the domain
+            own = rng.standard_normal((n_subjects, n_prs))          # signal of each PRS
+            prs = (np.sqrt(between_corr) * general + np.sqrt(within_corr - between_corr) * shared
+                   + np.sqrt(1 - within_corr) * own)
+        # Group mean or axes: on all the PRS of the domain, or on the first ones (effect_fraction)
+        n_effect = n_prs if domain not in effect_fraction else int(round(effect_fraction[domain] * n_prs))
+        if not 0 <= n_effect <= n_prs:
+            raise ValueError("effect_fraction must be between 0 and 1.")
+        prs[:, :n_effect] += domain_mean[:, [d]]
         # Not subtypes: ancestry (through PC1) and genotyping batch
         prs += ancestry_effect * data[['PC1']].to_numpy()
         prs += (batch_effect * rng.standard_normal((len(batches), n_prs)))[batch_idx]
@@ -181,7 +249,7 @@ def simulate_prs(n_subjects=385, scenario='groups', effect=1.0, within_corr=0.3,
     cov = pd.concat([data[[f'PC{j + 1}' for j in range(N_PCS)]],
                      pd.get_dummies(data['Batch'], prefix='Batch', drop_first=True, dtype=float)], axis=1)
     covariates = {domain: cov for domain in domains}
-    view_sizes = tuple(DOMAINS[d] for d in domains)
+    view_sizes = tuple(sizes[d] for d in domains)
     return data, modalities, covariates, view_sizes
 
 
