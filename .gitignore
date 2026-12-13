@@ -6,4 +6,5 @@ build/
 dist/
 simulated_moba/
 simulated_belgium/
+simulated_moba_large/
 .venv/

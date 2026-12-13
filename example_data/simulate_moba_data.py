@@ -9,16 +9,25 @@ It writes two files in out_dir:
   group (True_group: only to check the results, never to be used in the analysis)
 
 Run from the repository root:  python example_data/simulate_moba_data.py
+Larger data (e.g. for the timing test, about 18,000 children), in a separate folder:
+    python example_data/simulate_moba_data.py --n_families 12000 --folder simulated_moba_large
 """
+import argparse
 import os
 import numpy as np
 import pandas as pd
 
 # Folder for the simulated data. Script 05 reads its input from main_path/models: with this folder,
 # set main_path = 'simulated_moba' in script 05.
-out_dir = os.path.join('simulated_moba', 'models')
+# Options from the command line (defaults: the usual small data set in simulated_moba/models)
+parser = argparse.ArgumentParser(description='Simulated MoBa/KUHR data')
+parser.add_argument('--n_families', type=int, default=2500,
+                    help='number of families (2500 = about 3,800 children: fast on a laptop)')
+parser.add_argument('--folder', default='simulated_moba', help='output folder (the files go in <folder>/models)')
+args = parser.parse_args()
+out_dir = os.path.join(args.folder, 'models')
 seed = 2026          # same seed = same data every time
-n_families = 2500    # about 3,800 children: enough to see the results, fast on a laptop
+n_families = args.n_families
 
 # Age windows of the analysis plan: label, start and end (in years)
 windows = [('0-6m', 0.0, 0.5), ('6-18m', 0.5, 1.5), ('18m-3y', 1.5, 3.0),
@@ -172,4 +181,3 @@ cohort = pd.Series(np.where(birth_year >= 2006, 'main 2006-2009', 'before 2006')
 print("Observed windows by birth cohort (true data, before the preparation script):")
 print(pd.crosstab(cohort.reindex(windows_per_child.index), windows_per_child))
 print(f"MoBa-format file: {moba.shape[0]} children, {moba.shape[1]} columns")
-
