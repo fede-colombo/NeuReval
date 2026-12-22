@@ -283,8 +283,9 @@ class FindBestClustCVConfounds(RelativeValidationConfounds):
         # Harmonization, confound correction and preprocessing depend only on the fold:
         # compute them once per fold and reuse them for every number of clusters.
         if prepared_folds is None:
-            _check_harmonization_inputs(_n_subjects(modalities, covariates), modalities, site,
-                                        harmonize_covariates)
+            n_samples = _n_subjects(modalities, covariates)
+            _check_missing(modalities, covariates, site, harmonize_covariates)
+            _check_harmonization_inputs(n_samples, modalities, site, harmonize_covariates)
             prepared_folds = _prepare_folds(reval, data, modalities, covariates,
                                            self.nfold, iter_cv, strat_vect, self.n_jobs,
                                            site, harmonize_covariates, groups)
@@ -383,7 +384,9 @@ class FindBestClustCVConfounds(RelativeValidationConfounds):
         set replicates in a validation (hold-out or external) set.
 
         Covariates are regressed out and preprocessing (if any) is fitted on the training
-        set only, then applied to the validation set. A classifier is trained on the
+        set only, then applied to the validation set. Missing or infinite values in the
+        subjects used (training, validation and calibration) raise an error; subjects not
+        used are not checked. A classifier is trained on the
         training clusters; the validation set is clustered independently and the two
         labelings are compared.
 
@@ -471,6 +474,10 @@ class FindBestClustCVConfounds(RelativeValidationConfounds):
             if len(tr_lab) != len(tr_idx):
                 raise ValueError(f"tr_lab has {len(tr_lab)} labels but the training set has "
                                  f"{len(tr_idx)} subjects.")
+        used_rows = [tr_idx, val_idx]
+        if calibration_idx is not None:
+            used_rows.append(_check_indices(calibration_idx, n_samples, 'calibration_idx'))
+        _check_missing(modalities, covariates, site, harmonize_covariates, rows=np.concatenate(used_rows))
         _check_harmonization_inputs(n_samples, modalities, site, harmonize_covariates)
         if calibration_idx is not None:
             if site is None:
@@ -594,6 +601,94 @@ def _n_subjects(modalities, covariates):
         raise ValueError(f"Modalities and covariates must have the same number of subjects (rows), "
                          f"found: {sizes}")
     return next(iter(sizes.values()))
+
+
+def _check_missing(modalities, covariates, site=None, harmonize_covariates=None, rows=None):
+    """
+    Raise a clear error if the features, the covariates, the sites or the covariates of the
+    harmonization contain missing (NaN, None) or infinite values, naming the table, the row
+    positions (and index labels, if the table has its own index) and the columns involved.
+    No data values are printed.
+
+    The confound regression (least squares) and most clustering methods cannot handle missing
+    values: without this check the error appears later, as an unclear message (e.g. "SVD did not
+    converge"). Modalities whose covariates are None are checked for their features only.
+
+    :param modalities: dictionary specifying the datasets for each type of input features
+    :type modalities: dictionary
+    :param covariates: dictionary specifying the covariates for each type of input features
+    :type covariates: dictionary
+    :param site: site of each subject, default None.
+    :type site: array-like
+    :param harmonize_covariates: covariates whose effects the harmonization must preserve: one
+        table for all modalities or a dictionary with one table per modality. Default None.
+    :type harmonize_covariates: DataFrame, dictionary or None
+    :param rows: row positions actually used (e.g. training, validation and calibration subjects
+        of an external validation); rows not used are not checked. Default None (all rows).
+    :type rows: array-like of int
+    """
+    tables = [(f'modalities[{mod!r}]', table) for mod, table in modalities.items()]
+    tables += [(f'covariates[{mod!r}]', table) for mod, table in covariates.items() if table is not None]
+    if isinstance(harmonize_covariates, dict):
+        tables += [(f'harmonize_covariates[{mod!r}]', table) for mod, table in harmonize_covariates.items()
+                   if table is not None]
+    elif harmonize_covariates is not None:
+        tables.append(('harmonize_covariates', harmonize_covariates))
+    for name, table in tables:
+        values, columns, labels = _table_values(table, name)
+        used = np.arange(len(values)) if rows is None else np.unique(np.asarray(rows))
+        bad = ~np.isfinite(values[used])
+        if bad.any():
+            bad_rows = used[bad.any(axis=1)]
+            bad_cols = [columns[j] for j in np.flatnonzero(bad.any(axis=0))]
+            where = _list_head(bad_rows.tolist())
+            if labels is not None:
+                where += f" (index {_list_head(labels[bad_rows].tolist())})"
+            raise ValueError(f"{name} contains missing (NaN) or infinite values in {len(bad_rows)} row(s), "
+                             f"at row positions {where}, in {len(bad_cols)} column(s): "
+                             f"{_list_head(bad_cols)}. The confound correction and the clustering need "
+                             f"complete data: remove these rows or impute the missing values before "
+                             f"running NeuReval.")
+    if site is not None:
+        site_arr = pd.Series(np.asarray(site).ravel())
+        used = np.arange(len(site_arr)) if rows is None else np.unique(np.asarray(rows))
+        missing = used[site_arr.iloc[used].isna().to_numpy()]
+        if len(missing) > 0:
+            raise ValueError(f"site contains missing values in {len(missing)} row(s), at row positions "
+                             f"{_list_head(missing.tolist())}: every subject needs a site.")
+
+
+def _table_values(table, name):
+    """
+    Values of a table as floats (missing values as NaN), its column names and, if it has its own
+    index (not the default 0, 1, 2, ...), its index labels.
+    """
+    if isinstance(table, pd.DataFrame):
+        columns, labels = list(table.columns), table.index
+    elif isinstance(table, pd.Series):
+        columns, labels = [table.name if table.name is not None else 'column 0'], table.index
+    else:
+        columns, labels = None, None
+    if labels is not None and isinstance(labels, pd.RangeIndex) and labels.start == 0 and labels.step == 1:
+        labels = None
+    try:
+        if hasattr(table, 'to_numpy'):
+            values = table.to_numpy(dtype=float, na_value=np.nan)
+        else:
+            values = np.array(table, dtype=float)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} contains non-numeric values (e.g. text): convert them to numbers "
+                         f"(e.g. sex coded 0/1) before running NeuReval.") from None
+    values = values.reshape(-1, 1) if values.ndim == 1 else values
+    if columns is None:
+        columns = [f'column {j}' for j in range(values.shape[1])]
+    return values, columns, labels
+
+
+def _list_head(items, n=10):
+    """The first n items of a list, as text, with '...' if there are more."""
+    return f"{items[:n]}{'...' if len(items) > n else ''}"
+
 
 
 def _check_indices(idx, n_samples, name):

@@ -7,7 +7,7 @@
 from neureval.relative_validation_confounds import RelativeValidationConfounds
 from neureval.best_nclust_cv_confounds import (FindBestClustCVConfounds, _prepare_folds,
                                                _prepare_folds_multi, _run_tasks, _check_n_jobs,
-                                               _n_subjects)
+                                               _n_subjects, _check_missing)
 from neureval.harmonization import _check_harmonization_inputs
 from sklearn.base import clone
 from sklearn.model_selection import ParameterGrid
@@ -104,7 +104,9 @@ class ParamSelectionConfounds(RelativeValidationConfounds):
             is a subject).
         :type groups: array-like
         """
-        _check_harmonization_inputs(_n_subjects(mod_tr, cov_tr), mod_tr, site, harmonize_covariates)
+        n_samples = _n_subjects(mod_tr, cov_tr)
+        _check_missing(mod_tr, cov_tr, site, harmonize_covariates)
+        _check_harmonization_inputs(n_samples, mod_tr, site, harmonize_covariates)
         # Harmonization, confound correction and preprocessing do not depend on the clustering and
         # classifier parameters: prepare the cross-validation folds once (once for each
         # combination of preprocessing parameters) and share them across the grid.

@@ -47,7 +47,8 @@ from sklearn.base import clone
 from sklearn.metrics import zero_one_loss
 from sklearn.preprocessing import StandardScaler
 
-from neureval.best_nclust_cv_confounds import _check_groups, _check_groups_disjoint, _check_indices, _n_subjects
+from neureval.best_nclust_cv_confounds import (_check_groups, _check_groups_disjoint, _check_indices,
+                                               _check_missing, _n_subjects)
 from neureval.harmonization import ComBat, _check_harmonization_inputs, _resolve_harmonizer, _rows
 from neureval.utils import kuhn_munkres_algorithm
 
@@ -368,6 +369,7 @@ def export_model(path, findbestclust, modalities, covariates, nclust=None, tr_la
         raise TypeError(f"{type(harmonizer).__name__} cannot be exported as harmonization method: only ComBat.")
 
     n_subjects = _n_subjects(modalities, covariates)
+    _check_missing(modalities, covariates, site, harmonize_covariates)
     _check_harmonization_inputs(n_subjects, modalities, site, harmonize_covariates)
     clust_params = clust_method.get_params()
     for par in ('n_clusters', 'n_components'):
@@ -546,6 +548,8 @@ class ExportedModel:
             raise ValueError(f"The model expects the modalities {expected} (same keys, same order) in both "
                              f"modalities and covariates, got {list(modalities)} and {list(covariates)}.")
         n_subjects = _n_subjects(modalities, covariates)
+        # All the local subjects are used (for calibration or evaluation): all are checked
+        _check_missing(modalities, covariates, site, harmonize_covariates)
         harmonized = self.info['harmonization']
         if harmonized and site is None:
             raise ValueError("The model includes site harmonization: give the site of each subject (site=...).")
