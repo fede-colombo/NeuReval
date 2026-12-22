@@ -7,6 +7,7 @@
 import numpy as np
 from sklearn.metrics import zero_one_loss
 from neureval.utils import kuhn_munkres_algorithm
+from neureval.harmonization import _resolve_harmonizer, harmonize_modalities
 import logging
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
@@ -35,9 +36,13 @@ class RelativeValidationConfounds:
     :type preprocessing: class
     :param nrand: number of iterations to normalize cluster stability.
     :type nrand: int
+    :param harmonization: site harmonization method, e.g. neureval.harmonization.ComBat(),
+        applied when the site of each subject is given. Default None: ComBat with default
+        settings if a site is given, no harmonization otherwise.
+    :type harmonization: class
     """
 
-    def __init__(self, c, s, preprocessing=None, nrand=10):
+    def __init__(self, c, s, preprocessing=None, nrand=10, harmonization=None):
         """
         Construct method.
         """
@@ -45,6 +50,7 @@ class RelativeValidationConfounds:
         self.class_method = s
         self.preproc_method = preprocessing
         self.nrand = nrand
+        self.harmonization = harmonization
         
     def GLMcorrection_confounds(self, modalities,covariates, tr_idx, val_idx):
         """
@@ -60,6 +66,20 @@ class RelativeValidationConfounds:
         :return: corrected training & test feature data
         
         """
+        # Modalities with covariates None: no confound correction, the data are used as they are
+        # (e.g. counts for CountTrajectoryMixture, where confounders that multiply the level cancel out)
+        raw = [mod for mod in modalities if covariates[mod] is None]
+        if raw:
+            to_correct = {mod: modalities[mod] for mod in modalities if mod not in raw}
+            train_cor, test_cor = ({}, {}) if not to_correct else self.GLMcorrection_confounds(
+                to_correct, {mod: covariates[mod] for mod in to_correct}, tr_idx, val_idx)
+            for mod in raw:
+                X = np.array(modalities[mod], dtype=float)
+                X = X.reshape(-1, 1) if X.ndim == 1 else X
+                train_cor[mod], test_cor[mod] = X[tr_idx], X[val_idx]
+            return ({mod: train_cor[mod] for mod in modalities},
+                    {mod: test_cor[mod] for mod in modalities})
+
         X_train_dic = {mod:None for mod in modalities}
         X_test_dic = {mod:None for mod in modalities}
         cov_train_dic = {mod:None for mod in modalities}
@@ -105,6 +125,52 @@ class RelativeValidationConfounds:
         
         return train_cor_dic, test_cor_dic
 
+    def _prepare_fold(self, modalities, covariates, tr_idx, val_idx, site=None,
+                      harmonize_covariates=None, calibration_idx=None):
+        """
+        Prepare the data of one cross-validation fold for clustering: site harmonization
+        (if a site is given), confound correction, concatenation of the modalities and
+        (if specified) preprocessing, fitted on the training set and applied to both sets.
+
+        These steps depend only on the fold (and on the preprocessing parameters),
+        not on the number of clusters or on the clustering/classifier parameters.
+        Computing them once per fold and reusing the result avoids repeating the
+        same (often expensive, e.g. UMAP) computation many times.
+
+        :param modalities: dictionary specifying the datasets for each type of input features
+        :type modalities: dictionary
+        :param covariates: dictionary specifying the covariates for each type of input features
+        :type covariates: dictionary
+        :param tr_idx: index specifying the training dataset
+        :type tr_idx: array
+        :param val_idx: index specifying the validation dataset
+        :type val_idx: array
+        :param site: site of each subject, default None (no harmonization).
+        :type site: array-like
+        :param harmonize_covariates: covariates whose effects the harmonization must preserve:
+            one table for all modalities or a dictionary with one table per modality. Default None.
+        :type harmonize_covariates: DataFrame, dictionary or None
+        :param calibration_idx: subjects of new sites used only to calibrate those sites
+            (external validation). Default None.
+        :type calibration_idx: array
+        :return: training and validation datasets ready for clustering.
+        :rtype: ndarray, ndarray
+        """
+        harmonizer = _resolve_harmonizer(self.harmonization, site, harmonize_covariates, calibration_idx)
+        if harmonizer is not None:
+            # Estimated on the training subjects only, then applied to both sets (no leakage).
+            # Done before the confound correction, preserving the specified covariates.
+            modalities = harmonize_modalities(harmonizer, modalities, site, harmonize_covariates,
+                                              tr_idx, val_idx, calibration_idx)
+        train_cor_dic, test_cor_dic = self.GLMcorrection_confounds(modalities, covariates, tr_idx, val_idx)
+        X_train_cor = np.concatenate([np.array(train_cor_dic[mod]) for mod in train_cor_dic], axis=1)
+        X_test_cor = np.concatenate([np.array(test_cor_dic[mod]) for mod in test_cor_dic], axis=1)
+        if self.preproc_method is not None:
+            fitpreproc_tr = self.preproc_method.fit(X_train_cor)
+            X_train_cor = fitpreproc_tr.transform(X_train_cor)
+            X_test_cor = self.preproc_method.transform(X_test_cor)
+        return X_train_cor, X_test_cor
+
     def train(self, train_cor_dic, tr_lab=None):
         """
         Method that performs training. It compares the clustering labels on training set
@@ -127,9 +193,21 @@ class RelativeValidationConfounds:
         if self.preproc_method is not None:
             fitpreproc_tr = self.preproc_method.fit(X_train_cor)
             X_train_cor = fitpreproc_tr.transform(X_train_cor)
-        else:
-            X_train_cor = X_train_cor
-        
+        return self._cluster_and_classify_train(X_train_cor, tr_lab)
+
+    def _cluster_and_classify_train(self, X_train_cor, tr_lab=None):
+        """
+        Training step on data already prepared with :meth:`_prepare_fold`
+        (confound corrected and, if specified, preprocessed). See :meth:`train`.
+
+        :param X_train_cor: prepared training dataset.
+        :type X_train_cor: ndarray, (n_samples, n_features)
+        :param tr_lab: cluster labels for the training set. If not None the
+            clustering method is not performed. Default None.
+        :type tr_lab: list
+        :return: misclassification error, fitted supervised model object, clustering labels, training data.
+        :rtype: float, object, ndarray (n_samples,), ndarray
+        """
         if tr_lab is None:
             clustlab_tr = self.clust_method.fit_predict(X_train_cor)  # A_k(X)
         else:
@@ -168,10 +246,21 @@ class RelativeValidationConfounds:
         
         if fit_preproc is not None:
             X_test_cor = self.preproc_method.transform(X_test_cor)
-        else:
-            X_test_cor = X_test_cor
-        
-        clustlab_ts = self.clust_method.fit_predict(X_test_cor)  # A_k(X')
+        return self._cluster_and_classify_test(X_test_cor, fit_model)
+
+    def _cluster_and_classify_test(self, X_test_cor, fit_model):
+        """
+        Test step on data already prepared with :meth:`_prepare_fold`
+        (confound corrected and, if specified, preprocessed). See :meth:`test`.
+
+        :param X_test_cor: prepared validation dataset.
+        :type X_test_cor: ndarray, (n_samples, n_features)
+        :param fit_model: fitted supervised model.
+        :type fit_model: class
+        :return: misclassification error, clustering labels, validation data.
+        :rtype: float, ndarray (n_samples,), ndarray
+        """
+        clustlab_ts =self.clust_method.fit_predict(X_test_cor)  # A_k(X')
         if len([cl for cl in clustlab_ts if cl >= 0]) == 0:
             logging.info(f"No clusters found during testing with {self.clust_method}")
             return None
@@ -226,4 +315,3 @@ class RelativeValidationConfounds:
         pred_lab = self.class_method.predict(xts)
         me_ts = zero_one_loss(pred_lab, kuhn_munkres_algorithm(np.int32(pred_lab), np.int32(labts)))
         return me_ts
-

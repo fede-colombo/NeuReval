@@ -1,9 +1,14 @@
+# Dependencies for developing NeuReval and running its tests and example scripts.
+# To use NeuReval, `pip install neureval` is enough: setup.py lists the package dependencies.
+# Python >= 3.11 (scikit-learn >= 1.8 does not support Python 3.10).
 numpy
 scipy
-scikit-learn>=0.22.1
+scikit-learn>=1.8
 umap-learn
 matplotlib
-psutil
 pandas
+openpyxl
+joblib
+# Tests
 pytest
-hdbscan
+neuroCombat
