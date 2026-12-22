@@ -5,14 +5,14 @@ with open("README.md", "r") as fh:
 
 setuptools.setup(
     name="neureval",
-    version="1.1.1",
+    version="1.2.0",
     author="Federica Colombo",
     author_email="fcolombo.italia@gmail.com",
     description="Stability-based relative clustering validation algorithm for neuroimaging data",
     long_description=long_description,
     long_description_content_type="text/markdown",
     url="https://github.com/fede-colombo/NeuReval",
-    download_url="https://github.com/fede-colombo/NeuReval/releases/tag/v1.1.1",
+    download_url="https://github.com/fede-colombo/NeuReval/releases/tag/v1.2.0",
     packages=setuptools.find_packages(),
     classifiers=[
         "Programming Language :: Python :: 3",
