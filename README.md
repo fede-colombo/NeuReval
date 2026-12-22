@@ -42,7 +42,7 @@ The most recent version of *NeuReval* can be installed with pip using the follow
 ```python
 pip install neureval
 ```
-*NeuReval* requires Python 3.10 or later. The dependencies are installed automatically.
+*NeuReval* requires Python 3.11 or later and scikit-learn 1.8 or later. The dependencies are installed automatically.
 
 To develop *NeuReval* or run its tests, clone the repository and install it in editable mode, together with the dependencies used by the tests (listed in requirements.txt):
 
@@ -470,7 +470,7 @@ An example of how to perform *NeuReval* can be found in the folder **NeuReval/sc
 - **05_longitudinal_trajectories**: clusters of longitudinal trajectories of counts, with the count mixture or the shape of the trajectories, the stability profile, the structure inside the clusters and the solution with one more cluster (see [Trajectories of counts](#Count_trajectories))
 
 ## 5. Notes <a name="Notes"></a>
-*NeuReval* was originally developed in Python 3.8.10 on Ubuntu 20.04; the current version requires Python 3.10 or later. In case of any issues in running *NeuReval* on other operating systems (i.e., Windows), you can send an email at the following address: fcolombo.italia@gmail.com
+*NeuReval* was originally developed in Python 3.8.10 on Ubuntu 20.04; the current version requires Python 3.11 or later and is tested on Ubuntu, Windows and macOS. In case of any issues in running *NeuReval*, you can send an email at the following address: fcolombo.italia@gmail.com
 
 ## 6. References <a name="References"></a>
 Aitchison, J. (1986). _The Statistical Analysis of Compositional Data_. Chapman and Hall.
